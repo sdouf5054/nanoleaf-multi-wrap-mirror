@@ -155,6 +155,7 @@ class UnifiedEngine(BaseEngine):
 
         self.media_detector = MediaSourceDetector(self._media_debug)
         self._prev_media_toggle_count = 0
+        self._prev_media_override = "auto"
 
     def _media_debug(self, msg):
         if self._MEDIA_DEBUG:
@@ -524,6 +525,11 @@ class UnifiedEngine(BaseEngine):
                 and ep.media_decision_toggle_count != self._prev_media_toggle_count):
             self._prev_media_toggle_count = ep.media_decision_toggle_count
             self.media_detector.flip(time.monotonic())
+
+        if ep.use_media_frame and ep.media_source_override != self._prev_media_override:
+            if ep.media_source_override == "auto":
+                self.media_detector.detect_again(time.monotonic(), self._prev_media_override)
+            self._prev_media_override = ep.media_source_override
 
         if ep.display_enabled:
             with self._layout_lock:

@@ -82,6 +82,14 @@ class MediaDetectTest(unittest.TestCase):
         self.assertEqual(self.detector.state, "phase1")
         self.assertEqual(self.run_for(4), "media")
 
+    def test_detect_again_starts_from_the_shown_source(self):
+        self.run_for(4, STILL)
+        self.detector.detect_again(self.now, "mirror")
+        self.assertEqual((self.detector.state, self.detector.decision), ("phase1", "mirror"))
+        self.assertEqual(self.run_for(2.5, STILL), "mirror")
+        self.assertEqual(self.run_for(1), "media")
+        self.assertEqual(self.detector.state, "phase2")
+
     def test_restart_and_reset(self):
         self.run_for(4, MOVING)
         self.detector.restart(self.now)

@@ -4,7 +4,7 @@ CompactBridge(compact, tab, engine_ctrl)
     sync(): shows the state of ControlTab in the mini window
 """
 
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject
 
 from core.preset import list_presets
 from ui.compact_window import CUSTOM_COLOR
@@ -103,4 +103,3 @@ class CompactBridge(QObject):
             self._tab.section_mirror.swap_source()
         else:
             self._tab.section_mirror.set_media_source("mirror" if source == "media" else "media")
-        QTimer.singleShot(300, self._tab.update_media)      # the engine applies it with its next frame

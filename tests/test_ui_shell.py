@@ -200,6 +200,35 @@ class TestMainWindowEngineControl(unittest.TestCase):
     def test_engine_controller_initial_state(self):
         self.assertFalse(self.win.engine_ctrl.is_running)
 
+    def test_back_to_automatic_source_shows_a_new_detection(self):
+        from PySide6.QtTest import QTest
+        from core.unified_engine import UnifiedEngine
+        tab, mirror = self.win.tab_control, self.win.tab_control.section_mirror
+        engine = UnifiedEngine(self.config)
+        engine._media_provider = mock.MagicMock()
+        engine._media_provider.get_thumbnail.return_value = None
+        engine._media_provider.get_media_info.return_value = {"title": "a", "artist": "x"}
+        engine._prev_media_enabled = True
+        engine.media_detector.state = "phase2"
+        self.win.engine_ctrl._engine = engine
+        tab.display_enabled = tab.media_enabled = tab.is_running = True
+        mirror.set_media_active(True)
+
+        def next_frame():
+            params = tab.build_engine_params()
+            engine._handle_runtime_param_changes(params, params.mirror_n_zones, params.zone_weights, None)
+
+        with (mock.patch.object(self.win.engine_ctrl, "set_params"),
+              mock.patch.object(engine, "_maybe_rebuild_base_colors")):
+            for source, text in (("mirror", "화면 사용 중 (고정)"), ("auto", "화면 (판별 중)"),
+                                 ("media", "앨범아트 사용 중 (고정)"), ("auto", "앨범아트 (판별 중)")):
+                mirror.set_media_source(source)
+                next_frame()
+                QTest.qWait(200)
+                self.assertEqual(mirror.lbl_source.text(), text)
+        self.assertLess(tab._media_timer.interval(), 1000)
+        self.win.engine_ctrl._engine = None  # its signals were never connected
+
     def test_media_detection_is_shown_restarted_and_carried_over(self):
         from core.unified_engine import UnifiedEngine
         tab, compact = self.win.tab_control, self.win.compact_window

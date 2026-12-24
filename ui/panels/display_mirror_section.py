@@ -8,7 +8,7 @@ DisplayMirrorSection(config)
     set_effect(effect), set_media_active(active), show_media(info, thumbnail, decision, state)
     update_flow_palette(colors, ratios)
     Signals: params_changed(), color_effect_changed(effect), layout_params_changed(),
-        zone_count_changed(), refresh_media_requested()
+        zone_count_changed(), refresh_media_requested(), media_source_changed()
 
 describe_source(decision, state, override) -> what the LEDs show while media is on
 """
@@ -68,6 +68,7 @@ class DisplayMirrorSection(QWidget):
     layout_params_changed = Signal()
     zone_count_changed = Signal()
     refresh_media_requested = Signal()
+    media_source_changed = Signal()
 
     def __init__(self, config, parent=None):
         super().__init__(parent)
@@ -214,11 +215,13 @@ class DisplayMirrorSection(QWidget):
         self.btn_swap_source.setEnabled(override == "auto")
         if override != "auto":
             self.lbl_source.setText(describe_source(None, None, override))
+        self.media_source_changed.emit()
 
     def swap_source(self):
         if self.combo_media_source.currentData() == "auto":
             self._media_toggle_count += 1
             self.params_changed.emit()
+            self.media_source_changed.emit()
 
     def _toggle_advanced(self):
         show = self._advanced_box.isHidden()

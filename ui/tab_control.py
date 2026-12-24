@@ -114,6 +114,7 @@ class ControlTab(QWidget):
         self.section_mirror.layout_params_changed.connect(self._on_layout_params_changed)
         self.section_mirror.zone_count_changed.connect(self.restart_engine)
         self.section_mirror.refresh_media_requested.connect(self.refresh_media)
+        self.section_mirror.media_source_changed.connect(self._on_media_source_changed)
         self.section_color = DisplayColorSection(self.config)
         self.section_color.params_changed.connect(self._on_params_changed)
         self.section_audio = AudioReactiveSection(self.config, self.display_enabled)
@@ -455,10 +456,15 @@ class ControlTab(QWidget):
         provider, detector = source
         return provider.get_media_info(), provider.get_thumbnail(), detector.decision, detector.state
 
+    def _on_media_source_changed(self):
+        fps = self.config.get("mirror", {}).get("target_fps", 36)
+        QTimer.singleShot(100 + 1000 // fps, self.update_media)      # the engine applies it with its next frame
+
     def update_media(self):
         if not self.media_enabled:
             return
         info, thumbnail, decision, state = self.media_state()
+        self._media_timer.setInterval(500 if state == "phase1" else 3000)      # the detection takes up to 3 s
         self.section_mirror.show_media(info, thumbnail, decision, state)
         override = self.section_mirror.combo_media_source.currentData()
         source = decision if override == "auto" else override

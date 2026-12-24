@@ -2,7 +2,7 @@
 
 Public interface:
   MediaSourceDetector.resolve(now, media_info, grab_screen, get_audio_energy) -> "media" | "mirror"
-  MediaSourceDetector.reset() / restart(now) / flip(now)
+  MediaSourceDetector.reset() / restart(now) / flip(now) / detect_again(now, shown)
   state, decision, last_confirmed: read by the UI; last_confirmed carries over to the next engine
 
 States:
@@ -64,6 +64,11 @@ class MediaSourceDetector:
         self._media_hash = 0
         self._phase1_dynamic_hits = 0
         self._prev_frame = None
+
+    def detect_again(self, now, shown):
+        """shown: the source of the LEDs until there is a result"""
+        self.last_confirmed = shown
+        self._enter_phase1(now)
 
     def flip(self, now):
         self.decision = "mirror" if self.decision == "media" else "media"
