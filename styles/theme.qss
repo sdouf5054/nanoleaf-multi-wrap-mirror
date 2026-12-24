@@ -85,7 +85,7 @@ QPushButton[kind="segment"]:checked {{ background: {segment}; font-weight: bold;
 QPushButton[kind="segment"]:focus {{ border-color: {accent}; }}
 
 QPushButton[kind="tile"] {{ border-radius: 8px; padding: 0; }}
-QPushButton[kind="tile"]:checked {{ border: 2px solid {accent}; background: {window}; }}
+QPushButton[kind="tile"]:checked {{ border: 2px solid {accent}; background: {window}; font-weight: bold; }}
 
 QPushButton[kind="swatch"] {{ border: 1px solid {line}; border-radius: 7px; }}
 QPushButton[kind="swatch"]:checked {{ border: 3px solid {accent}; }}

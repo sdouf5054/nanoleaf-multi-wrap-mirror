@@ -9,7 +9,7 @@ AudioReactiveSection(config, display_enabled)
     update_spectrum(values): 0-1 per band
     Signals: audio_mode_changed(mode), then params_changed()
 
-AUDIO_MODES: [(mode, name, description)]
+AUDIO_MODES: [(mode, name)]
 """
 
 from PySide6.QtCore import Signal
@@ -21,14 +21,14 @@ from ui.widgets.spectrum import SpectrumWidget
 from ui.widgets.zone_balance import ZoneBalanceWidget
 
 AUDIO_MODES = [
-    ("pulse",       "Pulse",       "전체가 박동"),
-    ("spectrum",    "Spectrum",    "주파수별 위치"),
-    ("bass_detail", "Bass Detail", "저음을 세밀하게"),
-    ("wave",        "Wave",        "아래에서 위로"),
-    ("dynamic",     "Dynamic",     "비트마다 퍼짐"),
-    ("flowing",     "Flowing",     "화면 색이 흐름"),
+    ("pulse",       "Pulse"),
+    ("spectrum",    "Spectrum"),
+    ("bass_detail", "Bass Detail"),
+    ("wave",        "Wave"),
+    ("dynamic",     "Dynamic"),
+    ("flowing",     "Flowing"),
 ]
-_MODE_KEYS = [mode for mode, _, _ in AUDIO_MODES]
+_MODE_KEYS = [mode for mode, _ in AUDIO_MODES]
 
 _BASS_ONLY_MODES = {"pulse", "wave", "dynamic"}
 _BANDED_MODES = {"spectrum", "bass_detail"}
@@ -58,10 +58,10 @@ class AudioReactiveSection(QWidget):
     def _build_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        card = Card("소리 반응")
+        card = Card("오디오 설정")
         layout.addWidget(card)
 
-        self.choice_mode = TileGrid([((name, text), mode) for mode, name, text in AUDIO_MODES])
+        self.choice_mode = TileGrid([(name, mode) for mode, name in AUDIO_MODES])
         self.choice_mode.currentIndexChanged.connect(self._on_mode_chosen)
         card.body.addWidget(self.choice_mode)
 
@@ -71,9 +71,9 @@ class AudioReactiveSection(QWidget):
         self.spectrum_widget = SpectrumWidget(n_bands=16)
         chart.addWidget(self.spectrum_widget)
         ends = QHBoxLayout()
-        ends.addWidget(set_role(QLabel("낮은 소리"), "hint"))
+        ends.addWidget(set_role(QLabel("저음"), "hint"))
         ends.addStretch()
-        ends.addWidget(set_role(QLabel("높은 소리"), "hint"))
+        ends.addWidget(set_role(QLabel("고음"), "hint"))
         chart.addLayout(ends)
         card.body.addLayout(chart)
 
@@ -81,11 +81,11 @@ class AudioReactiveSection(QWidget):
         self.bass_sens = SliderRow("감도", 10, 300, 100)
         self.mid_sens = SliderRow("중음 감도", 10, 300, 100)
         self.high_sens = SliderRow("고음 감도", 10, 300, 100)
-        self.wave_speed = SliderRow("물결 속도", 0, 100, 50)
-        self.attack = SliderRow("반응 속도", 0, 100, 50)
-        self.attack.setToolTip("클수록 소리에 빨리 밝아집니다. (Attack)")
-        self.release = SliderRow("잔향", 0, 100, 50)
-        self.release.setToolTip("클수록 천천히 어두워집니다. (Release)")
+        self.wave_speed = SliderRow("Wave 속도", 0, 100, 50)
+        self.attack = SliderRow("Attack", 0, 100, 50)
+        self.attack.setToolTip("클수록 빠르게 밝아집니다.")
+        self.release = SliderRow("Release", 0, 100, 50)
+        self.release.setToolTip("클수록 천천히 어두워집니다.")
         self._sliders = {
             "min_brightness": self.min_brightness,
             "bass_sens": self.bass_sens,

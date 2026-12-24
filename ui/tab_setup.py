@@ -32,8 +32,7 @@ def _order_error(values):
     rising = bool(steps) and steps[0][1] > steps[0][0]
     for a, b in steps:
         if (b > a) != rising:
-            order = "커지다가" if rising else "작아지다가"
-            return f"번호는 한 방향으로만 이어져야 합니다. {order} {a} 다음에 {b}이(가) 나옵니다."
+            return f"코너 번호 순서가 맞지 않습니다. ({a} 다음 {b})"
     return None
 
 
@@ -154,7 +153,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         root.addWidget(footer)
 
     def _build_strip_card(self):
-        card = Card("스트립")
+        card = Card("LED 스트립")
         self.spin_led_count = QSpinBox()
         self.spin_led_count.setRange(1, 300)
         self.spin_wraps = QSpinBox()
@@ -183,13 +182,13 @@ class SetupTab(DeviceOwnerMixin, QWidget):
 
     def _build_scan_card(self):
         card = Card("코너 찾기")
-        card.body.addWidget(hint("LED를 하나씩 켜면서 코너에 왔을 때 기록합니다. 위 그림의 번호가 채워집니다."))
+        card.body.addWidget(hint("LED가 하나씩 켜집니다. 코너의 LED가 켜지면 '코너로 기록'을 누르세요."))
         self._scan_idle = QWidget()
         idle = QHBoxLayout(self._scan_idle)
         idle.setContentsMargins(0, 0, 0, 0)
         idle.setSpacing(8)
         idle.addWidget(button("자동 스캔", "primary", lambda: self._start_scan(paused=False)))
-        idle.addWidget(button("직접 이동", on_click=lambda: self._start_scan(paused=True)))
+        idle.addWidget(button("수동", on_click=lambda: self._start_scan(paused=True)))
         idle.addStretch()
         card.body.addWidget(self._scan_idle)
 
@@ -201,9 +200,9 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         move.setSpacing(8)
         self.spin_current_led = QSpinBox()
         self.spin_current_led.setFixedWidth(76)
-        self.spin_current_led.setAccessibleName("켜진 LED 번호")
+        self.spin_current_led.setAccessibleName("현재 LED 번호")
         self.spin_current_led.valueChanged.connect(self._on_led_chosen)
-        move.addWidget(QLabel("켜진 LED"))
+        move.addWidget(QLabel("현재 LED"))
         move.addWidget(self._step_button("이전", "이전 LED", -1))
         move.addWidget(self.spin_current_led)
         move.addWidget(self._step_button("다음", "다음 LED", 1))
@@ -231,7 +230,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         card = Card("모니터")
         self.combo_monitor = QComboBox()
         self.combo_monitor.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        monitor_row = form_row("LED 모니터", self.combo_monitor, stretch=True)
+        monitor_row = form_row("사용할 모니터", self.combo_monitor, stretch=True)
         monitor_row.setVisible(IS_MACOS)
         card.body.addWidget(monitor_row)
         self.combo_orientation = QComboBox()
@@ -240,7 +239,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         card.body.addWidget(form_row("화면 방향", self.combo_orientation))
         self.choice_rotation = ChoiceRow([("시계 방향", "cw"), ("반시계 방향", "ccw")])
         rotation_row = form_row("세로 회전", self.choice_rotation, stretch=True)
-        rotation_row.setToolTip("모니터를 세로로 세울 때 돌린 방향")
+        rotation_row.setToolTip("모니터를 세로로 돌린 방향")
         card.body.addWidget(rotation_row)
         for choice in (self.combo_monitor, self.combo_orientation, self.choice_rotation):
             choice.currentIndexChanged.connect(self._on_changed)
@@ -319,7 +318,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
     def _show_state(self):
         connection = "LED 연결됨" if self.owns_device else "LED 연결 안 됨"
         self.lbl_state.setText(
-            f"{connection} · " + ("저장하지 않은 변경이 있습니다" if self._is_changed() else "모두 저장됨"))
+            f"{connection} · " + ("저장 안 됨" if self._is_changed() else "저장됨"))
 
     def _segments(self):
         """Returns: (segments, None), or (None, what is wrong with the numbers)."""
@@ -421,7 +420,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         target = self.diagram.target
         self.btn_mark.setEnabled(target is not None)
         self.lbl_target.setText(
-            "번호 칸을 눌러 고르세요" if target is None else f"다음: {self.diagram.field_name(target)}")
+            "기록할 칸을 선택하세요" if target is None else f"다음: {self.diagram.field_name(target)}")
 
     def _mark_corner(self):
         self.diagram.set_target_value(self.spin_current_led.value())

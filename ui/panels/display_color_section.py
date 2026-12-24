@@ -48,11 +48,11 @@ class DisplayColorSection(QWidget):
     def _build_ui(self):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        card = Card("색")
+        card = Card("색상")
         layout.addWidget(card)
 
         self.effects = EffectControls([
-            ("고정", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("무지개 순환", COLOR_EFFECT_RAINBOW_TIME)])
+            ("단색", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("무지개", COLOR_EFFECT_RAINBOW_TIME)])
         self.effects.changed.connect(self._on_effects_changed)
         card.body.addWidget(self.effects)
 
@@ -77,7 +77,7 @@ class DisplayColorSection(QWidget):
         box.addLayout(grid)
 
         custom = QHBoxLayout()
-        custom.addWidget(button("다른 색 고르기…", on_click=self.pick_custom_color))
+        custom.addWidget(button("직접 선택…", on_click=self.pick_custom_color))
         self._custom_color = QLabel()
         self._custom_color.setFixedSize(44, 26)
         custom.addWidget(self._custom_color)
@@ -103,7 +103,7 @@ class DisplayColorSection(QWidget):
         self._on_effects_changed()
 
     def pick_custom_color(self):
-        color = QColorDialog.getColor(QColor(*self.color), self.window(), "색 고르기")
+        color = QColorDialog.getColor(QColor(*self.color), self.window(), "색상 선택")
         if color.isValid():
             self.choose_color((color.red(), color.green(), color.blue()))
 

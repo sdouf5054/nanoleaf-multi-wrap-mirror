@@ -47,7 +47,7 @@ class PresetList(QWidget):
             self._rows.addWidget(self._make_row(name, name == current, name == default))
             if name == current and modified:
                 self._rows.addWidget(self._make_change_row())
-        add = button("지금 설정 저장…", "link", self.new_requested.emit)
+        add = button("새 프리셋…", "link", self.new_requested.emit)
         add.setStyleSheet("padding-left: 10px;")
         self._rows.addWidget(add)
         self._rows.addStretch()
@@ -74,7 +74,7 @@ class PresetList(QWidget):
 
         if is_default:
             star = set_role(QLabel("★"), "hint")
-            star.setToolTip("앱을 켤 때 이 프리셋으로 시작합니다")
+            star.setToolTip("기본 프리셋 (앱 시작 시 적용)")
             layout.addWidget(star)
         if is_current:
             more = QToolButton()
@@ -82,7 +82,7 @@ class PresetList(QWidget):
             more.setAccessibleName("프리셋 메뉴")
             more.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
             menu = QMenu(more)
-            menu.addAction("시작할 때 적용 안 함" if is_default else "시작할 때 적용", self.default_requested.emit)
+            menu.addAction("기본 프리셋 해제" if is_default else "기본 프리셋으로 설정", self.default_requested.emit)
             menu.addAction("선택 해제", self.cleared.emit)
             menu.addSeparator()
             menu.addAction("삭제…", self.delete_requested.emit)

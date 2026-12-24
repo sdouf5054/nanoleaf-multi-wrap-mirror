@@ -41,7 +41,7 @@ class TestMainWindowStructure(unittest.TestCase):
     def test_sidebar_opens_every_page(self):
         pages = (self.win.tab_control, self.win.tab_color, self.win.tab_setup, self.win.tab_options)
         names = [item.text() for item in self.win._nav.buttons()]
-        self.assertEqual(names, ["조명", "색상 보정", "LED 배치", "옵션"])
+        self.assertEqual(names, ["조명", "색상 보정", "LED 설정", "옵션"])
         for item, page in zip(self.win._nav.buttons(), pages):
             item.click()
             self.assertIs(self.win.pages.currentWidget(), page)
@@ -215,8 +215,8 @@ class TestMainWindowEngineControl(unittest.TestCase):
         with mock.patch.object(compact, "isVisible", return_value=True):
             tab.update_media()
         for label in (tab.section_mirror.lbl_source, compact.lbl_source):
-            self.assertEqual(label.text(), "화면 사용 중 (소리 없음)")
-        self.assertEqual(compact.btn_source.text(), "앨범아트로")
+            self.assertEqual(label.text(), "화면 사용 중 (무음)")
+        self.assertTrue(compact.btn_source.isEnabled())
 
         tab.refresh_media()
         self.assertEqual((engine.media_detector.state, engine.media_detector.decision),
@@ -373,7 +373,7 @@ class TestOptionsPage(unittest.TestCase):
 
 
 # ══════════════════════════════════════════════════════════════════
-#  LED 배치 화면
+#  LED 설정 화면
 # ══════════════════════════════════════════════════════════════════
 
 class TestSetupPage(unittest.TestCase):

@@ -127,7 +127,7 @@ class OptionsTab(QWidget):
         root.addWidget(scroll_page(content))
 
     def _build_window_card(self):
-        card = Card("화면")
+        card = Card("일반")
         self.choice_theme = ChoiceRow([("라이트", "light"), ("다크", "dark")])
         self.choice_theme.set_data(self.opt.get("theme", "light"))
         self.choice_theme.currentIndexChanged.connect(self._on_theme_changed)
@@ -138,26 +138,27 @@ class OptionsTab(QWidget):
         self.toggle_tray = self._add_toggle(card, f"{_TRAY} 아이콘", "", self.opt.get("tray_enabled", True))
         self.toggle_tray.toggled.connect(self._on_tray_toggled)
         self.toggle_minimize = self._add_toggle(
-            card, f"창을 닫아도 {_TRAY}에 남기기", "", self.opt.get("minimize_to_tray", True))
+            card, f"창을 닫으면 {_TRAY}로 최소화", "", self.opt.get("minimize_to_tray", True))
         self.toggle_minimize.setEnabled(self.toggle_tray.isChecked())
         self.toggle_minimize.toggled.connect(lambda on: self._save_option("minimize_to_tray", on))
         return card
 
     def _build_start_card(self):
         card = Card("자동 실행")
-        text = f"창 없이 {_TRAY}에서 시작합니다"
+        text = f"창 없이 {_TRAY}로 실행됩니다"
         if IS_MACOS and not getattr(sys, "frozen", False):
             text += "\n소스에서 실행 중이라 python에 화면 기록 권한이 따로 필요합니다"
         self.toggle_startup = self._add_toggle(
-            card, "로그인할 때 앱 실행" if IS_MACOS else "Windows를 시작할 때 앱 실행", text,
+            card, "로그인 시 자동 실행" if IS_MACOS else "Windows 시작 시 자동 실행", text,
             _is_startup_registered(), divider=False)
         self.toggle_startup.toggled.connect(self._on_startup_toggled)
         self.toggle_auto_engine = self._add_toggle(
-            card, "앱을 열면 LED 바로 켜기", "",
+            card, "앱 실행 시 LED 자동 켜기", "",
             self.opt.get("auto_start_engine", False))
         self.toggle_auto_engine.toggled.connect(lambda on: self._save_option("auto_start_engine", on))
         self.toggle_lock_stop = self._add_toggle(
-            card, "잠금·잠자기 때 LED 끄기" if IS_MACOS else "화면을 잠그면 LED 끄기", "돌아오면 다시 켜집니다",
+            card, "화면 잠금 시 LED 끄기",
+            ("화면 꺼짐·잠자기 포함, " if IS_MACOS else "") + "해제되면 다시 켜집니다",
             self.opt.get("turn_off_on_lock", True))
         self.toggle_lock_stop.toggled.connect(lambda on: self._save_option("turn_off_on_lock", on))
         return card
@@ -165,15 +166,15 @@ class OptionsTab(QWidget):
     def _build_performance_card(self):
         card = Card("성능")
         fps = self.config.get("mirror", {}).get("target_fps", _MAX_FPS)
-        self.slider_fps = SliderRow("초당 갱신", 2, _MAX_FPS, min(fps, _MAX_FPS), "{}회")
+        self.slider_fps = SliderRow("FPS", 2, _MAX_FPS, min(fps, _MAX_FPS), "{}")
         self.slider_fps.valueChanged.connect(self._on_fps_changed)
         card.body.addWidget(self.slider_fps)
-        card.body.addWidget(hint("낮추면 CPU를 덜 씁니다"))
+        card.body.addWidget(hint("낮추면 CPU 사용량이 줄어듭니다"))
         return card
 
     def _build_audio_card(self):
-        card = Card("소리 장치")
-        card.header.addWidget(button("새로 읽기", "link", self._list_audio_devices))
+        card = Card("오디오 장치")
+        card.header.addWidget(button("새로고침", "link", self._list_audio_devices))
         self.combo_audio_device = QComboBox()
         self.combo_audio_device.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -193,10 +194,10 @@ class OptionsTab(QWidget):
         self.hotkey_edits = {}
         for key, name, text in (
                 ("hotkey_toggle", "시작 / 중지", ""),
-                ("hotkey_bright_up", "밝기 올리기", ""),
-                ("hotkey_bright_down", "밝기 내리기", ""),
-                ("hotkey_audio_cycle", "소리 모드 바꾸기", "꺼짐 → Pulse → … → 꺼짐"),
-                ("hotkey_compact_view", "미니 창", "")):
+                ("hotkey_bright_up", "밝기 +10%", ""),
+                ("hotkey_bright_down", "밝기 -10%", ""),
+                ("hotkey_audio_cycle", "오디오 모드 전환", "꺼짐 → Pulse → … → 꺼짐"),
+                ("hotkey_compact_view", "미니 모드", "")):
             if self.hotkey_edits:
                 card.body.addWidget(rule())
             row = QHBoxLayout()
@@ -219,12 +220,12 @@ class OptionsTab(QWidget):
         self.lbl_hotkey_errors.hide()
         card.body.addWidget(self.lbl_hotkey_errors)
         foot = QHBoxLayout()
-        text = "눌러서 새 키를 입력하세요."
+        text = "버튼을 누른 뒤 원하는 키를 입력하세요."
         if IS_MACOS:
             text += " F1~F20은 단독으로, 다른 키는 ⌃ ⌥ ⌘ 중 하나와 함께 쓸 수 있습니다."
         foot.addWidget(hint(text), 1)
         foot.addSpacing(12)
-        foot.addWidget(button("기본값으로", "link", self._reset_hotkeys))
+        foot.addWidget(button("기본값 복원", "link", self._reset_hotkeys))
         card.body.addLayout(foot)
         return card
 

@@ -29,8 +29,8 @@ from ui.widgets.toggle_switch import ToggleSwitch
 
 CUSTOM_COLOR = "custom"
 _GRADIENTS = [("그라데이션 (시계)", COLOR_EFFECT_GRADIENT_CW), ("그라데이션 (반시계)", COLOR_EFFECT_GRADIENT_CCW)]
-_MIRROR_EFFECTS = [("그대로", COLOR_EFFECT_STATIC), *_GRADIENTS, ("흐름", COLOR_EFFECT_FLOWING)]
-_COLOR_EFFECTS = [("고정", COLOR_EFFECT_STATIC), *_GRADIENTS, ("무지개 순환", COLOR_EFFECT_RAINBOW_TIME)]
+_MIRROR_EFFECTS = [("기본", COLOR_EFFECT_STATIC), *_GRADIENTS, ("흐르기", COLOR_EFFECT_FLOWING)]
+_COLOR_EFFECTS = [("단색", COLOR_EFFECT_STATIC), *_GRADIENTS, ("무지개", COLOR_EFFECT_RAINBOW_TIME)]
 _WIDTH = 340
 _THUMBNAIL = 40
 
@@ -94,7 +94,7 @@ class CompactWindow(QWidget):
 
         self.monitor_preview = _ClickablePreview(config)
         self.monitor_preview.setFixedHeight(132)
-        self.monitor_preview.setToolTip("두 번 누르면 큰 창이 열립니다")
+        self.monitor_preview.setToolTip("더블클릭하면 메인 화면이 열립니다")
         self.monitor_preview.double_clicked.connect(self.expand_requested)
         root.addWidget(self.monitor_preview)
         root.addLayout(self._build_start_row())
@@ -112,10 +112,10 @@ class CompactWindow(QWidget):
         colors = QVBoxLayout(self._color_box)
         colors.setContentsMargins(0, 0, 0, 0)
         colors.setSpacing(10)
-        self.combo_color = _combo([*COLOR_PRESETS, ("다른 색…", CUSTOM_COLOR)], self.color_chosen)
-        colors.addWidget(form_row("색", self.combo_color, stretch=True))
+        self.combo_color = _combo([*COLOR_PRESETS, ("직접 선택…", CUSTOM_COLOR)], self.color_chosen)
+        colors.addWidget(form_row("색상", self.combo_color, stretch=True))
         self.combo_effect = _combo(_COLOR_EFFECTS, self.effect_chosen)
-        colors.addWidget(form_row("색 효과", self.combo_effect, stretch=True))
+        colors.addWidget(form_row("색상 효과", self.combo_effect, stretch=True))
         self.slider_speed = SliderRow("속도", 0, 100, 50)
         self.slider_speed.valueChanged.connect(self.speed_changed)
         colors.addWidget(self.slider_speed)
@@ -125,8 +125,8 @@ class CompactWindow(QWidget):
         audio = QVBoxLayout(self._audio_box)
         audio.setContentsMargins(0, 0, 0, 0)
         audio.setSpacing(6)
-        self.combo_audio_mode = _combo([(name, mode) for mode, name, _ in AUDIO_MODES], self.audio_mode_chosen)
-        audio.addWidget(form_row("소리 모드", self.combo_audio_mode, stretch=True))
+        self.combo_audio_mode = _combo([(name, mode) for mode, name in AUDIO_MODES], self.audio_mode_chosen)
+        audio.addWidget(form_row("오디오 모드", self.combo_audio_mode, stretch=True))
         self.energy_bar = CompactEnergyBar()
         audio.addWidget(self.energy_bar)
         root.addWidget(self._audio_box)
@@ -145,13 +145,13 @@ class CompactWindow(QWidget):
         self.combo_preset.setAccessibleName("프리셋")
         row.addWidget(self.combo_preset, 1)
         self.btn_default = QToolButton()
-        self.btn_default.setToolTip("앱을 켤 때 이 프리셋으로 시작")
+        self.btn_default.setToolTip("기본 프리셋 (앱 시작 시 적용)")
         self.btn_default.clicked.connect(lambda: self.default_clicked.emit())
         row.addWidget(self.btn_default)
         expand = QToolButton()
         expand.setText("↗")
-        expand.setToolTip("큰 창 열기")
-        expand.setAccessibleName("큰 창 열기")
+        expand.setToolTip("메인 화면")
+        expand.setAccessibleName("메인 화면")
         expand.clicked.connect(lambda: self.expand_requested.emit())
         row.addWidget(expand)
         return row
@@ -160,7 +160,7 @@ class CompactWindow(QWidget):
         row = QHBoxLayout()
         row.setSpacing(6)
         self._switches = []
-        for name, signal in (("화면", self.display_toggled), ("소리", self.audio_toggled),
+        for name, signal in (("화면 미러링", self.display_toggled), ("오디오", self.audio_toggled),
                              ("미디어", self.media_toggled)):
             tile = QFrame()
             tile.setObjectName("card")
@@ -195,13 +195,13 @@ class CompactWindow(QWidget):
         lines.addWidget(self.lbl_song)
         lines.addWidget(self.lbl_source)
         row.addLayout(lines, 1)
-        self.btn_source = button("화면으로", on_click=self.source_clicked.emit)
-        self.btn_source.setToolTip("이번 곡의 색을 얻는 곳을 바꿉니다")
+        self.btn_source = button("전환", on_click=self.source_clicked.emit)
+        self.btn_source.setToolTip("이번 곡의 소스를 전환합니다")
         row.addWidget(self.btn_source)
         refresh = QToolButton()
         refresh.setText("↻")
-        refresh.setToolTip("미디어 새로 읽기")
-        refresh.setAccessibleName("미디어 새로 읽기")
+        refresh.setToolTip("미디어 새로고침")
+        refresh.setAccessibleName("미디어 새로고침")
         refresh.clicked.connect(lambda: self.media_refresh_clicked.emit())
         row.addWidget(refresh)
         return self._media_box
@@ -242,11 +242,11 @@ class CompactWindow(QWidget):
         self.combo_preset.clear()
         for name in names:
             self.combo_preset.addItem(name, name)
-        self.combo_preset.setPlaceholderText("프리셋" if names else "저장한 프리셋 없음")
+        self.combo_preset.setPlaceholderText("프리셋" if names else "프리셋 없음")
         self.combo_preset.setCurrentIndex(self.combo_preset.findData(current))
         is_default = current is not None and current == default
         self.btn_default.setText("★" if is_default else "☆")
-        self.btn_default.setAccessibleName("시작할 때 적용 안 함" if is_default else "시작할 때 적용")
+        self.btn_default.setAccessibleName("기본 프리셋 해제" if is_default else "기본 프리셋으로 설정")
         self.btn_default.setEnabled(current is not None)
 
     def show_media(self, info, thumbnail, source_text, source):
@@ -257,7 +257,6 @@ class CompactWindow(QWidget):
         self.lbl_song.setText(self.lbl_song.fontMetrics().elidedText(text, Qt.TextElideMode.ElideRight, room))
         self.lbl_song.setToolTip(text)
         self.lbl_source.setText(source_text)
-        self.btn_source.setText("앨범아트로" if source == "mirror" else "화면으로")
         self.btn_source.setEnabled(source is not None)
         if thumbnail is None:
             self.lbl_thumbnail.setText("♪")

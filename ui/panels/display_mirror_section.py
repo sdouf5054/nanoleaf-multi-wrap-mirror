@@ -23,15 +23,15 @@ from ui.widgets.flow_palette_preview import FlowPalettePreview
 from ui.widgets.form import Card, ChoiceRow, SliderRow, ToggleRow, button, form_row, hint, set_role
 
 _ZONES = [
-    ("LED마다 따로", N_ZONES_PER_LED),
+    ("LED별", N_ZONES_PER_LED),
     ("1구역 (화면 전체)", 1),
-    ("2구역 (위, 아래)", 2),
-    ("4구역 (네 모서리)", 4),
-    ("8구역 (변마다 2칸)", 8),
+    ("2구역 (상/하)", 2),
+    ("4구역 (4분할)", 4),
+    ("8구역", 8),
     ("16구역", 16),
     ("32구역", 32),
 ]
-_SOURCES = [("자동 판별", "auto"), ("항상 앨범아트", "media"), ("항상 화면", "mirror")]
+_SOURCES = [("자동", "auto"), ("앨범아트 고정", "media"), ("화면 고정", "mirror")]
 _SIDES = [("top", "위"), ("bottom", "아래"), ("left", "왼쪽"), ("right", "오른쪽")]
 _THUMBNAIL = 52
 
@@ -39,9 +39,9 @@ _THUMBNAIL = 52
 def describe_source(decision, state, override="auto"):
     """decision, state: from MediaSourceDetector; override: "auto", "media" or "mirror" """
     if override != "auto":
-        return "앨범아트로 고정됨" if override == "media" else "화면으로 고정됨"
+        return "앨범아트 사용 중 (고정)" if override == "media" else "화면 사용 중 (고정)"
     if state == "audio_idle":
-        return "화면 사용 중 (소리 없음)"
+        return "화면 사용 중 (무음)"
     source = "앨범아트" if decision == "media" else "화면"
     return f"{source} (판별 중)" if state == "phase1" else f"{source} 사용 중"
 
@@ -83,7 +83,7 @@ class DisplayMirrorSection(QWidget):
 
     def _build_media_card(self, layout):
         self._media_card = Card("미디어")
-        self._media_card.header.addWidget(button("새로 읽기", "link", self.refresh_media_requested.emit))
+        self._media_card.header.addWidget(button("새로고침", "link", self.refresh_media_requested.emit))
 
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -108,20 +108,20 @@ class DisplayMirrorSection(QWidget):
         for text, key in _SOURCES:
             self.combo_media_source.addItem(text, key)
         self.combo_media_source.currentIndexChanged.connect(self._on_source_changed)
-        self.btn_swap_source = button("반대로 바꾸기", on_click=self.swap_source)
+        self.btn_swap_source = button("전환", on_click=self.swap_source)
         self.btn_swap_source.setToolTip(
-            "자동 판별이 틀렸을 때 이번 곡만 앨범아트와 화면을 서로 바꿉니다.\n다음 곡부터는 다시 자동으로 판별합니다.")
-        source_row = form_row("색을 얻는 곳", self.combo_media_source, stretch=True)
+            "자동 판별이 틀렸을 때 이번 곡만 소스를 전환합니다.\n다음 곡부터는 다시 자동으로 판별합니다.")
+        source_row = form_row("소스", self.combo_media_source, stretch=True)
         source_row.columns.addWidget(self.btn_swap_source)
         self._media_card.body.addWidget(source_row)
         layout.addWidget(self._media_card)
 
     def _build_color_card(self, layout):
-        card = Card("화면 색")
+        card = Card("미러링 설정")
         layout.addWidget(card)
 
         self.effects = EffectControls([
-            ("그대로", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("흐름", COLOR_EFFECT_FLOWING)])
+            ("기본", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("흐르기", COLOR_EFFECT_FLOWING)])
         self.effects.effect_changed.connect(self._on_effect_changed)
         self.effects.changed.connect(self.params_changed)
         card.body.addWidget(self.effects)
@@ -130,13 +130,13 @@ class DisplayMirrorSection(QWidget):
         flow = QVBoxLayout(self._flow_box)
         flow.setContentsMargins(0, 0, 0, 0)
         flow.setSpacing(8)
-        self.slider_flow_interval = SliderRow("색 갱신", 1, 10, 3, "{:.1f}초", scale=10)
+        self.slider_flow_interval = SliderRow("갱신 주기", 1, 10, 3, "{:.1f}초", scale=10)
         self.slider_flow_speed = SliderRow("흐름 속도", 0, 100, 50)
         self.flow_palette = FlowPalettePreview()
         flow.addWidget(self.slider_flow_interval)
         flow.addWidget(self.slider_flow_speed)
-        flow.addWidget(form_row("지금 색", self.flow_palette, stretch=True))
-        flow.addWidget(hint("화면에서 뽑은 색이 LED 둘레를 돕니다."))
+        flow.addWidget(form_row("현재 팔레트", self.flow_palette, stretch=True))
+        flow.addWidget(hint("화면에서 추출한 색이 LED를 따라 흐릅니다."))
         card.body.addWidget(self._flow_box)
 
         self._sampling_box = QWidget()
@@ -148,23 +148,23 @@ class DisplayMirrorSection(QWidget):
             self.combo_zone_count.addItem(text, count)
         self.combo_zone_count.currentIndexChanged.connect(self._on_zone_count_changed)
         sampling.addWidget(form_row("구역", self.combo_zone_count))
-        self.choice_extract = ChoiceRow([("평균", "average"), ("선명하게", "distinctive")])
+        self.choice_extract = ChoiceRow([("평균", "average"), ("선명", "distinctive")])
         self.choice_extract.currentIndexChanged.connect(lambda _index: self.params_changed.emit())
-        sampling.addWidget(form_row("색 고르기", self.choice_extract, stretch=True))
-        self.slider_smoothing = SliderRow("부드러움", 0, 95, 50)
+        sampling.addWidget(form_row("색 추출", self.choice_extract, stretch=True))
+        self.slider_smoothing = SliderRow("스무딩", 0, 95, 50)
         sampling.addWidget(self.slider_smoothing)
         card.body.addWidget(self._sampling_box)
         for row in (self.slider_flow_interval, self.slider_flow_speed, self.slider_smoothing):
             row.valueChanged.connect(lambda _value: self.params_changed.emit())
 
-        self.btn_advanced = button("고급 설정 보기", "link", self._toggle_advanced)
+        self.btn_advanced = button("▸ 고급 설정", "link", self._toggle_advanced)
         card.body.addWidget(self.btn_advanced)
         self._advanced_box = QWidget()
         advanced = QVBoxLayout(self._advanced_box)
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.setSpacing(8)
         self._decay, self._penalty = self._add_reach_sliders(advanced)
-        self.toggle_per_side = ToggleRow("변마다 따로 설정")
+        self.toggle_per_side = ToggleRow("변마다 개별 설정")
         self.toggle_per_side.switch.toggled.connect(self._on_per_side_toggled)
         advanced.addWidget(self.toggle_per_side)
         self._per_side_box = QWidget()
@@ -180,10 +180,10 @@ class DisplayMirrorSection(QWidget):
         self._advanced_box.hide()
 
     def _add_reach_sliders(self, layout):
-        decay = SliderRow("색 범위", 0.05, 1.0, 0.3, "{:.2f}", scale=100)
-        decay.setToolTip("LED 하나가 화면을 얼마나 넓게 보는지 정합니다. (감쇠 반경)")
-        penalty = SliderRow("변 집중", 1.0, 10.0, 5.0, "{:.2f}", scale=100)
-        penalty.setToolTip("클수록 LED 바로 앞의 색만 가져옵니다. (타원 페널티)")
+        decay = SliderRow("감지 범위", 0.05, 1.0, 0.3, "{:.2f}", scale=100)
+        decay.setToolTip("LED 하나가 감지하는 화면 범위입니다.")
+        penalty = SliderRow("가장자리 집중", 1.0, 10.0, 5.0, "{:.2f}", scale=100)
+        penalty.setToolTip("클수록 LED에 가까운 가장자리 색만 반영합니다.")
         for row in (decay, penalty):
             row.valueChanged.connect(lambda _value: self.layout_params_changed.emit())
             layout.addWidget(row)
@@ -222,7 +222,7 @@ class DisplayMirrorSection(QWidget):
     def _toggle_advanced(self):
         show = self._advanced_box.isHidden()
         self._advanced_box.setVisible(show)
-        self.btn_advanced.setText("고급 설정 숨기기" if show else "고급 설정 보기")
+        self.btn_advanced.setText("▾ 고급 설정" if show else "▸ 고급 설정")
 
     def _on_per_side_toggled(self, checked):
         self._show_per_side(checked)
@@ -259,7 +259,7 @@ class DisplayMirrorSection(QWidget):
         if title and decision:
             self.lbl_source.setText(describe_source(decision, state, override))
         elif override == "auto":
-            self.lbl_source.setText("재생을 시작하면 자동으로 판별합니다")
+            self.lbl_source.setText("재생 대기 중")
         if thumbnail is None:
             self.lbl_thumbnail.setText("♪")
         else:

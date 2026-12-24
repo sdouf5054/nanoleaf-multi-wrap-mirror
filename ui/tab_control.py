@@ -155,8 +155,8 @@ class ControlTab(QWidget):
         card = Card()
         card.body.setContentsMargins(16, 4, 16, 4)
         card.body.setSpacing(0)
-        self._row_display = ToggleRow("화면", "화면 색을 따라갑니다", self.display_enabled)
-        self._row_audio = ToggleRow("소리", "음악과 소리에 맞춰 반응합니다", self.audio_enabled)
+        self._row_display = ToggleRow("화면 미러링", "", self.display_enabled)
+        self._row_audio = ToggleRow("오디오", "", self.audio_enabled)
         self._row_media = ToggleRow("미디어", "", self.media_enabled)
         for row in (self._row_display, self._row_audio, self._row_media):
             if row is not self._row_display:
@@ -188,7 +188,7 @@ class ControlTab(QWidget):
         if not HAS_MEDIA_SESSION:
             self._row_media.set_hint("winrt 패키지가 필요합니다")
         else:
-            self._row_media.set_hint("앨범아트 색을 사용합니다" if self.display_enabled else "화면을 켜면 쓸 수 있습니다")
+            self._row_media.setToolTip("" if self.display_enabled else "화면 미러링을 켜야 사용할 수 있습니다")
         self.section_mirror.setVisible(self.display_enabled)
         self.section_color.setVisible(not self.display_enabled)
         self.section_audio.setVisible(self.audio_enabled)
@@ -256,7 +256,7 @@ class ControlTab(QWidget):
         self._match_effect_to_audio_mode()
 
     def cycle_audio_mode(self):
-        modes = [mode for mode, _, _ in AUDIO_MODES if mode != "flowing" or self.display_enabled]
+        modes = [mode for mode, _ in AUDIO_MODES if mode != "flowing" or self.display_enabled]
         if not self.audio_enabled:
             self.audio_enabled = True
             self.section_audio.set_mode(modes[0])
@@ -392,7 +392,7 @@ class ControlTab(QWidget):
 
     def _on_preset_overwrite(self):
         name = self.current_preset_name
-        if msg_question(self, "프리셋 덮어쓰기", f"프리셋 '{name}'을(를) 지금 설정으로 덮어쓸까요?"):
+        if msg_question(self, "프리셋 덮어쓰기", f"프리셋 '{name}'을(를) 현재 설정으로 덮어쓸까요?"):
             self._save_preset(name)
 
     def _on_preset_new(self):
@@ -501,7 +501,7 @@ class ControlTab(QWidget):
 
     def set_paused(self, paused):
         self._paused = paused
-        self.btn_pause.setText("다시 시작" if paused else "일시정지")
+        self.btn_pause.setText("재개" if paused else "일시정지")
         self._show_state()
 
     def update_fps(self, fps):
@@ -516,15 +516,15 @@ class ControlTab(QWidget):
         """Returns: (title, detail) for the preview."""
         if not self.is_running:
             idle = self._status in ("", "대기 중", "엔진 중지됨")
-            return "꺼져 있음", "시작을 누르면 LED가 켜집니다" if idle else self._status
+            return "꺼짐", "시작을 누르면 LED가 켜집니다" if idle else self._status
         if self._paused:
             return "일시정지", ""
         sources = []
         if self.display_enabled:
             sources.append("앨범아트" if self._song else "화면")
         if self.audio_enabled:
-            sources.append("소리")
-        title = " + ".join(sources) or "고정 색"
+            sources.append("오디오")
+        title = " + ".join(sources) or "색상"
         if "실행 중" not in self._status:      # still starting, or waiting for the monitor or USB
             return title, self._status
         return title, " · ".join(t for t in (self._song, f"{self._fps:.0f} fps" if self._fps else "") if t)

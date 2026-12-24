@@ -180,7 +180,7 @@ class MainWindow(QMainWindow):
         content.addWidget(self.pages, 1)
         self._nav = QButtonGroup(self)
         for name, page in (("조명", self.tab_control), ("색상 보정", self.tab_color),
-                           ("LED 배치", self.tab_setup), ("옵션", self.tab_options)):
+                           ("LED 설정", self.tab_setup), ("옵션", self.tab_options)):
             item = button(name, "nav")
             item.setCheckable(True)
             self._nav.addButton(item, self.pages.addWidget(page))
@@ -191,7 +191,7 @@ class MainWindow(QMainWindow):
         side.addSpacing(16)
         self.tab_control.preset_list.selected.connect(lambda _name: self.show_page(self.tab_control))
         side.addWidget(self.tab_control.preset_list, 1)
-        self.btn_mini = button("미니 창 열기", on_click=self.toggle_compact_view)
+        self.btn_mini = button("미니 모드", on_click=self.toggle_compact_view)
         side.addWidget(self.btn_mini)
         self.lbl_resources = set_role(QLabel(), "hint")
         self.lbl_resources.setContentsMargins(10, 6, 0, 0)
@@ -285,7 +285,7 @@ class MainWindow(QMainWindow):
         """Frees the USB device for a settings page."""
         if self.engine_ctrl.is_running:
             self.engine_ctrl.stop_engine_sync()
-            self._show_status("설정 화면에서 LED를 연결해 중지됨")
+            self._show_status("중지 (LED 설정 중)")
 
     def _on_settings_saved(self):
         self.tab_control.monitor_preview.reload()
@@ -395,7 +395,7 @@ class MainWindow(QMainWindow):
                 self._was_running_before_lock = False
                 self._session_resume_timer.stop()   # the restart reopens USB and capture anyway
                 self._unlock_restart_timer.start()
-                self._show_status("잠금이 풀려 3초 뒤 다시 켭니다")
+                self._show_status("잠금 해제됨, 3초 후 재시작")
 
     def _on_display_change_settled(self):
         self.engine_ctrl.on_display_changed()

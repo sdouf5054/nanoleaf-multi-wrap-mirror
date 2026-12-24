@@ -67,14 +67,14 @@ class SystemTray(QSystemTrayIcon):
         self.status_action.setEnabled(False)
         menu.addSeparator()
         self.onoff_action = menu.addAction("시작", self.toggle_requested.emit)
-        menu.addAction("소리 모드 바꾸기", self.audio_cycle_requested.emit)
+        menu.addAction("오디오 모드 전환", self.audio_cycle_requested.emit)
         self._preset_menu = menu.addMenu("프리셋")
         brightness = menu.addMenu("밝기")
         for percent in (25, 50, 75, 100):
             brightness.addAction(f"{percent}%", lambda p=percent: self.brightness_set.emit(p))
         menu.addSeparator()
-        menu.addAction("미니 창", self.compact_view_requested.emit)
-        menu.addAction("창 열기", self.show_window_requested.emit)
+        menu.addAction("미니 모드", self.compact_view_requested.emit)
+        menu.addAction("메인 화면", self.show_window_requested.emit)
         menu.addSeparator()
         menu.addAction("종료", self.quit_requested.emit)
         self.update_preset_menu([])
@@ -90,7 +90,7 @@ class SystemTray(QSystemTrayIcon):
             action.setChecked(name == current_name)
             action.triggered.connect(lambda _checked, n=name: self.preset_selected.emit(n))
         if not names:
-            self._preset_menu.addAction("저장한 프리셋 없음").setEnabled(False)
+            self._preset_menu.addAction("프리셋 없음").setEnabled(False)
 
     # ── Hotkeys ──
 

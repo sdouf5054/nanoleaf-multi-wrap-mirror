@@ -204,7 +204,7 @@ class ChoiceRow(_ChoiceGroup):
 
 
 class TileGrid(_ChoiceGroup):
-    """Three tiles per row with a name and a description. items: [((name, description), data)]"""
+    """Three tiles per row."""
 
     _COLUMNS = 3
 
@@ -218,17 +218,9 @@ class TileGrid(_ChoiceGroup):
             layout.setColumnStretch(i % self._COLUMNS, 1)
 
     def _make_button(self, text):
-        name, description = text
-        tile = button("", "tile")
-        tile.setAccessibleName(name)
-        tile.setMinimumHeight(50)
+        tile = button(text, "tile")
+        tile.setMinimumHeight(36)
         tile.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-        lines = QVBoxLayout(tile)
-        lines.setContentsMargins(9, 5, 4, 5)
-        lines.setSpacing(0)
-        for label in (set_role(QLabel(name), "strong"), set_role(QLabel(description), "hint")):
-            label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-            lines.addWidget(label)
         return tile
 
 

@@ -117,7 +117,7 @@ class MacScreenCapture:
         if display is None:
             raise CaptureUnavailableError(
                 "캡처할 모니터가 연결되어 있지 않습니다.\n"
-                "모니터 전원과 케이블을 확인하거나, 컨트롤 탭에서 다른 모니터를 선택해 주세요."
+                "모니터 전원과 케이블을 확인하거나, LED 설정에서 다른 모니터를 선택해 주세요."
             )
 
         cap_w, cap_h = capture_size(display.width, display.height)

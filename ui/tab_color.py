@@ -64,14 +64,14 @@ class ColorTab(DeviceOwnerMixin, QWidget):
             for channel, name in _CHANNELS:
                 self._add_slider(card, f"{prefix}_{channel}", name, low, high)
             right.addWidget(card)
-        card = Card("채널 섞기", "노랑이 초록빛으로 보일 때 올리세요")
+        card = Card("채널 믹싱", "노랑이 초록빛으로 보일 때 올리세요")
         self._add_slider(card, "green_red_bleed", "초록 → 빨강", 0.0, 1.5)
         right.addWidget(card)
         right.addStretch()
         root.addWidget(scroll_page(content), 1)
 
         self.btn_save = button("저장", "primary", self._save)
-        footer, self.lbl_state = page_footer(button("기본값으로", on_click=self._reset_defaults), self.btn_save)
+        footer, self.lbl_state = page_footer(button("기본값 복원", on_click=self._reset_defaults), self.btn_save)
         root.addWidget(footer)
 
     def _build_connection_card(self):
@@ -81,7 +81,7 @@ class ColorTab(DeviceOwnerMixin, QWidget):
         lines.setSpacing(1)
         self.lbl_connection = set_role(QLabel(), "strong")
         lines.addWidget(self.lbl_connection)
-        lines.addWidget(hint("연결하면 고른 색이 LED에 바로 보입니다"))
+        lines.addWidget(hint("연결하면 선택한 색상이 LED에 바로 표시됩니다"))
         row.addLayout(lines, 1)
         self.btn_off = button("LED 끄기", on_click=self._turn_off_leds)
         row.addWidget(self.btn_off)
@@ -92,7 +92,7 @@ class ColorTab(DeviceOwnerMixin, QWidget):
         return card
 
     def _build_test_card(self):
-        card = Card("테스트 색")
+        card = Card("테스트 색상")
         grid = QGridLayout()
         grid.setSpacing(6)
         self._swatches = QButtonGroup(self)
@@ -140,7 +140,7 @@ class ColorTab(DeviceOwnerMixin, QWidget):
         saved = self.config["color"]
         changed = any(round(saved[key], 2) != value for key, value in self._values().items())
         self.btn_save.setEnabled(changed)
-        self.lbl_state.setText("저장하지 않은 변경이 있습니다" if changed else "모두 저장됨")
+        self.lbl_state.setText("저장 안 됨" if changed else "저장됨")
 
     def _reset_defaults(self):
         self._load(DEFAULT_CONFIG["color"])
@@ -161,8 +161,8 @@ class ColorTab(DeviceOwnerMixin, QWidget):
         leds = np.array([self._test_rgb], dtype=np.float32)
         sent = tuple(int(v) for v in np.clip(ColorCorrection(self._values()).apply(leds)[0], 0, 255))
         for label, text, rgb, corners in (
-                (self._lbl_original, "원래 색", self._test_rgb, "left"),
-                (self._lbl_sent, "LED로 보내는 색\n{}, {}, {}".format(*sent), sent, "right")):
+                (self._lbl_original, "보정 전", self._test_rgb, "left"),
+                (self._lbl_sent, "보정 후\n{}, {}, {}".format(*sent), sent, "right")):
             label.setText(text)
             label.setStyleSheet(
                 "background: rgb({},{},{});".format(*rgb) +
@@ -176,7 +176,7 @@ class ColorTab(DeviceOwnerMixin, QWidget):
             self.dm.device.turn_off()
 
     def _show_connection(self, connected):
-        self.lbl_connection.setText("LED가 연결됨" if connected else "LED가 연결되지 않음")
+        self.lbl_connection.setText("LED 연결됨" if connected else "LED 연결 안 됨")
         self.btn_connect.setText("연결 해제" if connected else "LED 연결")
         set_property(self.btn_connect, "kind", "" if connected else "primary")
         self.btn_off.setVisible(connected)
