@@ -1,27 +1,10 @@
-"""엔진 유틸리티 — 공용 상수 + GRB 변환 + re-export hub
+"""Constants of the engine, conversion to the LED byte order, and re-exports.
 
-[Refactor] 1100줄 → 4개 모듈로 분리 후, 기존 import 경로 호환을 위한 re-export.
-
-분리된 모듈:
-  core.led_mapping    — LED 둘레 좌표, 밴드 매핑, 구역 매핑
-  core.audio_render   — pulse/spectrum/wave/dynamic 렌더링
-  core.color_effects  — gradient/rainbow 효과, GradientPhase
-  core.hsv_utils      — HSV↔RGB 변환 (1단계에서 분리)
-
-이 파일의 역할:
-  1. 공용 상수 정의 (오디오 모드 이름 등)
-  2. leds_to_grb() — GRB 바이트 변환
-  3. 분리된 모듈의 모든 공개 이름을 re-export
-     → 기존 `from core.engine_utils import X` 가 그대로 동작
-
-순수 numpy 모듈. Qt 의존성 없음.
+leds_to_grb(leds) -> bytes
+Re-exports the names of led_mapping, audio_render, color_effects and hsv_utils.
 """
 
 import numpy as np
-
-# ══════════════════════════════════════════════════════════════════
-#  공용 상수
-# ══════════════════════════════════════════════════════════════════
 
 AUDIO_PULSE = "pulse"
 AUDIO_SPECTRUM = "spectrum"
@@ -39,19 +22,8 @@ BASS_DETAIL_FREQ_MAX = 500
 BASS_DETAIL_N_BANDS = 16
 
 
-# ══════════════════════════════════════════════════════════════════
-#  GRB 변환 (이 파일에 유지 — 모든 모듈에서 사용)
-# ══════════════════════════════════════════════════════════════════
-
 def leds_to_grb(leds):
-    """LED RGB 배열을 GRB bytes로 변환.
-
-    Args:
-        leds: (n_leds, 3) float32, 0~255
-
-    Returns:
-        bytes — GRB 순서
-    """
+    """leds: (n_leds, 3) RGB 0-255. Return 3 bytes per LED in the order G, R, B. Clips leds in place."""
     np.clip(leds, 0, 255, out=leds)
     u8 = leds.astype(np.uint8)
     grb = np.empty_like(u8)
@@ -60,10 +32,6 @@ def leds_to_grb(leds):
     grb[:, 2] = u8[:, 2]  # B
     return grb.tobytes()
 
-
-# ══════════════════════════════════════════════════════════════════
-#  Re-export: core.led_mapping
-# ══════════════════════════════════════════════════════════════════
 
 from core.led_mapping import (  # noqa: E402, F401
     _remap_t,
@@ -75,10 +43,6 @@ from core.led_mapping import (  # noqa: E402, F401
     per_led_to_zone_colors,
     compute_side_t_ranges,
 )
-
-# ══════════════════════════════════════════════════════════════════
-#  Re-export: core.audio_render
-# ══════════════════════════════════════════════════════════════════
 
 from core.audio_render import (  # noqa: E402, F401
     RAINBOW_KEYPOINTS,
@@ -96,26 +60,18 @@ from core.audio_render import (  # noqa: E402, F401
     WAVE_SPEED_DEFAULT,
 )
 
-# ══════════════════════════════════════════════════════════════════
-#  Re-export: core.color_effects
-# ══════════════════════════════════════════════════════════════════
-
 from core.color_effects import (  # noqa: E402, F401
     COLOR_EFFECT_STATIC,
     COLOR_EFFECT_GRADIENT_CW,
     COLOR_EFFECT_GRADIENT_CCW,
     COLOR_EFFECT_RAINBOW_TIME,
-    COLOR_EFFECT_FLOWING,          # ★ 미러링 전용 flowing
+    COLOR_EFFECT_FLOWING,
     GradientPhase,
     gradient_speed_from_slider,
     build_base_color_array_animated,
     apply_mirror_gradient_modulation,
     _has_mirror_gradient_effect,
 )
-
-# ══════════════════════════════════════════════════════════════════
-#  Re-export: core.hsv_utils (engine_utils에서 사용되던 private alias)
-# ══════════════════════════════════════════════════════════════════
 
 from core.hsv_utils import (  # noqa: E402, F401
     rgb_to_hsv as _rgb_to_hsv_single,

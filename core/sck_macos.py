@@ -1,7 +1,7 @@
-"""ScreenCaptureKit 공통 처리 (macOS) — 권한 확인, 스트림 열기/닫기
+"""Permission check and stream handling shared by capture_macos and audio_macos.
 
-화면 캡처(capture_macos)와 시스템 소리 캡처(audio_macos)가 함께 사용합니다.
-둘 다 "화면 및 시스템 오디오 녹음" 권한 하나로 동작합니다.
+require_permission(), wait_for(event, timeout, cancel), Stream
+Screen and sound capture both need only the "Screen & System Audio Recording" permission.
 """
 
 import threading
@@ -14,7 +14,7 @@ from Foundation import NSObject
 
 from core.capture_log import clog
 
-_CALL_TIMEOUT = 5.0               # 시스템 API 응답 대기 (초)
+_CALL_TIMEOUT = 5.0               # seconds
 
 PERMISSION_MESSAGE = (
     "화면 기록 권한이 필요합니다.\n\n"
@@ -25,7 +25,7 @@ PERMISSION_MESSAGE = (
 
 
 class CaptureUnavailableError(OSError):
-    """캡처를 시작할 수 없음 — 메시지는 사용자에게 그대로 표시됩니다."""
+    """The message is shown to the user as is."""
 
 
 class PermissionDeniedError(CaptureUnavailableError):
@@ -33,10 +33,10 @@ class PermissionDeniedError(CaptureUnavailableError):
 
 
 def require_permission():
-    """화면 기록 권한이 없으면 시스템에 요청하고 PermissionDeniedError를 냄."""
+    """Ask the system for the permission and raise PermissionDeniedError if it is missing."""
     if Quartz.CGPreflightScreenCaptureAccess():
         return
-    # 처음 한 번만 시스템 권한 창이 뜨고, 이후에는 아무 일도 하지 않음
+    # The system shows its dialog only for the first request; later calls do nothing
     Quartz.CGRequestScreenCaptureAccess()
     clog("[sck] 화면 기록 권한 없음")
     raise PermissionDeniedError(PERMISSION_MESSAGE)
@@ -49,7 +49,7 @@ def describe(error):
 
 
 def wait_for(event, timeout, cancel):
-    """event 대기. cancel이 설정되면 즉시 포기."""
+    """Give up as soon as cancel is set."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if event.wait(0.05):
@@ -60,7 +60,7 @@ def wait_for(event, timeout, cancel):
 
 
 def _call(what, method, cancel, has_result=False):
-    """완료 핸들러 방식 API를 호출하고 결과를 기다림."""
+    """Call an API that takes a completion handler and wait for its result."""
     done = threading.Event()
     box = {"result": None, "error": None}
 
@@ -88,7 +88,7 @@ class _StreamHandler(NSObject, protocols=[
     objc.protocolNamed("SCStreamOutput"),
     objc.protocolNamed("SCStreamDelegate"),
 ]):
-    """SCStream 콜백 수신 — 시스템 스레드에서 호출됩니다."""
+    """Receives the SCStream callbacks on system threads."""
 
     def initWithOutputs_onStopped_(self, outputs, on_stopped):
         self = objc.super(_StreamHandler, self).init()
@@ -98,7 +98,7 @@ class _StreamHandler(NSObject, protocols=[
         return self
 
     def detach(self):
-        """이후 도착하는 콜백을 무시 (재시작 중 이전 스트림의 잔여 콜백)."""
+        """Ignore callbacks that still arrive from a closed stream."""
         self._outputs = {}
         self._on_stopped = None
 
@@ -116,23 +116,21 @@ class _StreamHandler(NSObject, protocols=[
         if callback is None:
             return
         clog("[sck] 스트림 중단: %s", describe(error))
-        # 메뉴 막대에서 사용자가 직접 공유를 중지했다면 되살리면 안 됨
+        # The user stopped sharing from the menu bar, so the stream must stay closed
         by_user = error is not None and error.code() == SCK.SCStreamErrorUserStopped
         callback(by_user)
 
 
 class Stream:
-    """SCStream 하나의 수명 — 한 번 열고 닫으면 끝. 재시작은 새로 만듭니다."""
+    """One SCStream that can be opened and closed once."""
 
     def __init__(self, display_id, config, outputs, on_stopped, cancel):
-        """
-        Args:
-            display_id: int — CGDirectDisplayID
+        """Args:
+            display_id: CGDirectDisplayID
             config: SCStreamConfiguration
-            outputs: dict — {SCStreamOutputType: callback(sample_buffer)}
-            on_stopped: callback(by_user: bool) — 시스템이나 사용자가 스트림을 중단함.
-                close()로 닫을 때는 호출되지 않음
-            cancel: threading.Event — 설정되면 open()의 대기를 즉시 중단
+            outputs: {SCStreamOutputType: callback(sample_buffer)}
+            on_stopped: callback(by_user) when the system or the user ends the stream, not for close()
+            cancel: threading.Event that aborts a waiting open()
         """
         self._display_id = display_id
         self._config = config
@@ -143,7 +141,7 @@ class Stream:
         self._handler = None
 
     def open(self):
-        """스트림 시작. 실패하면 CaptureUnavailableError."""
+        """Raise CaptureUnavailableError on failure."""
         content_filter = SCK.SCContentFilter.alloc().initWithDisplay_excludingWindows_(
             self._find_display(), [])
         handler = _StreamHandler.alloc().initWithOutputs_onStopped_(
@@ -163,7 +161,7 @@ class Stream:
             raise
 
     def close(self):
-        """스트림 종료. 이미 중단된 스트림에 호출해도 안전."""
+        """Safe to call on a stream that already ended."""
         stream, handler = self._stream, self._handler
         self._stream = self._handler = None
         if handler is not None:

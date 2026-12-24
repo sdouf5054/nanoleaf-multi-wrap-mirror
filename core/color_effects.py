@@ -1,18 +1,11 @@
-"""색상 효과 — 시간 기반 그라데이션/무지개 + GradientPhase 누적 위상
+"""Animated gradient and rainbow colours.
 
-engine_utils.py에서 분리. hsv_utils + audio_render 의존.
+GradientPhase                       phase that advances with time
+gradient_speed_from_slider()        slider value -> speed factor
+build_base_color_array_animated()   LED colours without a screen source
+apply_mirror_gradient_modulation()  gradient on top of screen colours
 
-포함:
-  GradientPhase                      — 누적 위상 관리
-  gradient_speed_from_slider         — 슬라이더 → 속도 변환
-  build_base_color_array_animated    — 시간 기반 색상 효과
-  apply_mirror_gradient_modulation   — 미러링 HSV 변조
-  _has_mirror_gradient_effect        — 효과 활성 판단
-
-[Mirror Flowing 추가]
-- COLOR_EFFECT_FLOWING 상수 추가
-- _has_mirror_gradient_effect()에서 flowing은 별도 경로이므로 False 반환 유지
-  → flowing은 gradient 변조가 아닌 FlowPalette 렌더링을 사용하기 때문
+COLOR_EFFECT_FLOWING is rendered by core/flowing.py, not here.
 """
 
 import numpy as np
@@ -25,34 +18,22 @@ from core.hsv_utils import (
 )
 from core.audio_render import build_base_color_array, band_color_vectorized
 
-# ── 효과 상수 (engine_utils에서도 re-export) ──
 COLOR_EFFECT_STATIC = "static"
 COLOR_EFFECT_GRADIENT_CW = "gradient_cw"
 COLOR_EFFECT_GRADIENT_CCW = "gradient_ccw"
 COLOR_EFFECT_RAINBOW_TIME = "rainbow_time"
-COLOR_EFFECT_FLOWING = "flowing"  # ★ 미러링 전용 flowing (오디오 반응 없음)
+COLOR_EFFECT_FLOWING = "flowing"  # mirroring without audio only
 
-# 그라데이션 물결 파라미터
 _GRADIENT_V_PHASE_OFFSET = np.pi / 3
 _GRADIENT_HUE_FREQ = 0.7
 
-# 무지개 시간 순회 기본 속도
 _RAINBOW_TIME_SPEED = 0.08
 
-# 무지개+그라데이션에서 무지개 회전 속도
 _RAINBOW_ROTATION_SPEED = 0.03
 
 
-# ══════════════════════════════════════════════════════════════════
-#  GradientPhase 누적 위상 관리
-# ══════════════════════════════════════════════════════════════════
-
 class GradientPhase:
-    """그라데이션/무지개 효과의 누적 위상 관리.
-
-    기존 문제: phase = current_time × speed → speed 변경 시 phase 점프
-    해결: 매 프레임 dt × speed를 누적 → speed 변경해도 현재 위치에서 부드럽게 이어짐
-    """
+    """Accumulates dt * speed, so a new speed does not make the colours jump."""
     __slots__ = ("phase", "hue_phase")
 
     def __init__(self):
@@ -68,22 +49,11 @@ class GradientPhase:
         self.hue_phase = 0.0
 
 
-# ══════════════════════════════════════════════════════════════════
-#  속도 변환
-# ══════════════════════════════════════════════════════════════════
-
 def gradient_speed_from_slider(slider_pct):
-    """효과 속도 슬라이더 값(0~100) → 실제 speed 변환.
-
-    0% → 0.3, 50% → 1.0, 100% → 3.0
-    """
+    """Map 0-100 linearly to 0.3-3.0."""
     t = slider_pct / 100.0
     return 0.3 + t * 2.7
 
-
-# ══════════════════════════════════════════════════════════════════
-#  시간 기반 색상 효과
-# ══════════════════════════════════════════════════════════════════
 
 def build_base_color_array_animated(
     led_band_indices, n_bands, clockwise_t, current_time,
@@ -92,10 +62,10 @@ def build_base_color_array_animated(
     gradient_speed=1.0, gradient_hue_range=0.08, gradient_sv_range=0.5,
     gradient_phase=None,
 ):
-    """시간 기반 색상 효과가 적용된 base_colors 생성.
+    """Return (n_leds, 3) RGB 0-255.
 
-    color_effect가 "static"이면 기존 build_base_color_array()와 동일.
-    ★ "flowing"은 이 함수로 처리하지 않음 — FlowPalette 경로를 사용.
+    Unknown effects and COLOR_EFFECT_FLOWING are treated like COLOR_EFFECT_STATIC.
+    gradient_phase: GradientPhase, or None to derive the phase from current_time.
     """
     if screen_colors is not None:
         return screen_colors.copy()
@@ -161,22 +131,14 @@ def build_base_color_array_animated(
             v = np.clip(base_v * v_mod, 0, 1)
             return _hsv_to_rgb_array(h, s, v)
 
-    # fallback (flowing 포함 — flowing은 이 함수에서 처리하지 않으므로 static fallback)
     return build_base_color_array(
         led_band_indices, n_bands,
         rainbow=rainbow, solid_color=solid_color,
     )
 
 
-# ══════════════════════════════════════════════════════════════════
-#  미러링 그라데이션 변조
-# ══════════════════════════════════════════════════════════════════
-
 def _has_mirror_gradient_effect(color_effect, gradient_sv_range, gradient_hue_range):
-    """미러링 그라데이션 효과가 실질적으로 활성화되어 있는지 판단.
-
-    ★ flowing은 gradient 변조가 아닌 별도 FlowPalette 경로이므로 False.
-    """
+    """False for flowing, which has its own renderer."""
     if color_effect == COLOR_EFFECT_STATIC:
         return False
     if color_effect == COLOR_EFFECT_FLOWING:
@@ -194,7 +156,7 @@ def apply_mirror_gradient_modulation(
     gradient_speed=1.0, gradient_hue_range=0.08, gradient_sv_range=0.5,
     gradient_phase=None,
 ):
-    """미러링 전용 모드에서 화면 색상에 그라데이션 S/V/H 물결 변조 적용."""
+    """per_led_rgb: (n_leds, 3) RGB 0-255. Returned unchanged if the effect is not a gradient."""
     if not _has_mirror_gradient_effect(color_effect, gradient_sv_range, gradient_hue_range):
         return per_led_rgb
 

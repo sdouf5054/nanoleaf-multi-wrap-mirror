@@ -1,10 +1,11 @@
-"""EngineController — UI↔엔진 중재자 (Phase 7: UnifiedEngine 통합)
+"""Starts and stops the engine for the UI and forwards parameters and signals.
 
-[Phase 7 변경]
-- 모든 모드 → UnifiedEngine으로 단일화
-- set_params(EngineParams) 직접 전달 유지
-- MirrorParams/AudioParams 호환 shim 제거
-- start_engine: initial_params (EngineParams) 전용
+EngineController(config)
+    start_engine(mode, initial_params), stop_engine(wait_ms), stop_engine_sync(), toggle_pause()
+    set_params(EngineParams), update_layout_params(...), set_audio_device_index(index)
+    on_display_changed(), on_session_resume()
+    is_running, current_mode, engine
+    Signals: those of BaseEngine, engine_started, engine_stopped, running_changed
 """
 
 from PySide6.QtCore import QObject, Signal
@@ -14,8 +15,6 @@ from core.unified_engine import UnifiedEngine
 
 
 class EngineController(QObject):
-    """엔진 수명주기 관리 + 파라미터 전달 중재자."""
-
     fps_updated = Signal(float)
     status_changed = Signal(str)
     error = Signal(str, str)
@@ -46,20 +45,11 @@ class EngineController(QObject):
     def engine(self):
         return self._engine
 
-    # ══════════════════════════════════════════════════════════════
-    #  엔진 수명주기
-    # ══════════════════════════════════════════════════════════════
-
     def set_audio_device_index(self, index):
         self._audio_device_index = index
 
     def start_engine(self, mode=None, initial_params=None):
-        """엔진 시작.
-
-        Args:
-            mode: 엔진 모드 문자열 (Phase 7에서는 무시됨, 항상 UnifiedEngine)
-            initial_params: EngineParams (Phase 5+)
-        """
+        """mode is only a label for current_mode and engine_started; UnifiedEngine always runs."""
         self.stop_engine_sync()
 
         if mode is not None:
@@ -70,7 +60,6 @@ class EngineController(QObject):
             audio_device_index=self._audio_device_index,
         )
 
-        # EngineParams 직접 전달
         if initial_params is not None:
             engine.update_params(initial_params)
 
@@ -113,22 +102,13 @@ class EngineController(QObject):
         if self._engine and self._engine.isRunning():
             self._engine.on_session_resume()
 
-    # ══════════════════════════════════════════════════════════════
-    #  파라미터 전달
-    # ══════════════════════════════════════════════════════════════
-
     def set_params(self, params: EngineParams):
-        """통합 EngineParams 직접 전달."""
         if self._engine:
             self._engine.update_params(params)
 
     def update_layout_params(self, **kwargs):
         if self._engine:
             self._engine.update_layout_params(**kwargs)
-
-    # ══════════════════════════════════════════════════════════════
-    #  시그널 연결
-    # ══════════════════════════════════════════════════════════════
 
     def _connect_signals(self, engine):
         engine.fps_updated.connect(self.fps_updated)

@@ -1,13 +1,12 @@
-"""Nanoleaf Light Strip USB HID 통신
+"""USB HID connection to a Nanoleaf light strip.
 
-순수 Python + hidapi. Qt 의존성 없음.
+NanoleafDevice(vendor_id, product_id, led_count)
+    connect() raises ConnectionError on failure
+    send_rgb(grb_data): 3 bytes per LED in the order G, R, B
+    set_all_color(r, g, b), turn_off(), disconnect(), force_reconnect()
+    connected: False after a failed reconnection
 
-[변경] 절전모드 복귀 대응 강화:
-- MAX_RECONNECT_ATTEMPTS: 3 → 10
-- 재연결 시도 간 대기: 0.3s → 점진적 백오프 (0.5~2.0s)
-- reconnect 쿨다운: 2.0s → 1.0s (더 빨리 재시도)
-- 새 메서드: force_reconnect() — 외부에서 강제 재연결 요청
-- send_rgb: connected=False일 때도 재연결 시도
+send_rgb() reconnects after repeated failures and can then block for more than 10 seconds.
 """
 
 import struct
@@ -69,7 +68,6 @@ class NanoleafDevice:
                 break
 
     def send_rgb(self, grb_data):
-        # ★ connected=False이면 먼저 재연결 시도
         if not self.connected:
             self._try_reconnect()
             if not self.connected:
@@ -102,14 +100,12 @@ class NanoleafDevice:
             return
         self._last_reconnect_time = now
 
-        # 기존 디바이스 닫기
         try:
             self.device.close()
         except HW_ERRORS:
             pass
 
         for attempt in range(MAX_RECONNECT_ATTEMPTS):
-            # ★ 점진적 백오프: 0.5s, 0.7s, 0.9s, ... 최대 2.0s
             delay = min(0.5 + attempt * 0.2, 2.0)
             time.sleep(delay)
 
@@ -132,10 +128,7 @@ class NanoleafDevice:
         self.connected = False
 
     def force_reconnect(self):
-        """외부에서 강제 재연결 요청 (절전 복귀 등).
-
-        쿨다운을 무시하고 즉시 재연결을 시도합니다.
-        """
+        """Ignores the cooldown. Can block for more than 10 seconds."""
         self._last_reconnect_time = 0.0
         self._consecutive_failures = 0
         self.connected = False

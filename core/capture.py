@@ -1,14 +1,12 @@
-"""화면 캡처 — dxcam + mss GDI fallback (DXGI 미지원 GPU 대응)
+"""Screen capture on Windows without fast_capture.dll.
 
-StaleDetectionMixin을 사용하여 연속 None 감지 + recreate 쿨다운을 처리합니다.
+ScreenCapture(monitor_index)
+    set_grid_size(cols, rows), start(max_wait, target_fps) -> bool
+    grab() -> (rows, cols, 3) uint8 RGB or None, _recreate(), stop()
+    screen_w, screen_h, last_frame
 
-캡처 백엔드 우선순위:
-  1. dxcam (DXGI Desktop Duplication) — 고성능, D3D11+ GPU 필요
-  2. mss (GDI) — 저성능이지만 모든 GPU에서 동작
-
-mss fallback이 발동하는 조건:
-  - dxcam.create()에서 DXGI_ERROR_UNSUPPORTED 예외 발생
-  - GPU가 D3D Feature Level 11.0 미만 또는 WDDM 1.2 미만
+Uses dxcam (DXGI Desktop Duplication) at full resolution. If dxcam delivers no frame,
+e.g. on GPUs without DXGI duplication, mss (GDI) is used, slower and in grid size.
 """
 
 import time
@@ -52,16 +50,12 @@ class ScreenCapture(StaleDetectionMixin):
              monitor_index, HAS_DXCAM, HAS_MSS)
 
     def set_grid_size(self, cols, rows):
-        """mss resize 대상 크기 설정."""
+        """Frame size of the mss fallback."""
         self._mss_grid_cols = cols
         self._mss_grid_rows = rows
 
-    # ══════════════════════════════════════════════════════════════
-    #  초기화
-    # ══════════════════════════════════════════════════════════════
-
     def start(self, max_wait=30, target_fps=60):
-        """캡처 초기화 — dxcam 시도 → 실패 시 mss fallback."""
+        """max_wait in seconds, at most 10 are used. False if neither backend delivers a frame."""
         clog("[capture] start: max_wait=%d, target_fps=%d", max_wait, target_fps)
 
         if HAS_DXCAM:
@@ -79,7 +73,6 @@ class ScreenCapture(StaleDetectionMixin):
         return False
 
     def _try_dxcam(self, max_wait=10):
-        """dxcam 캡처 시도."""
         deadline = time.time() + max_wait
         attempt = 0
 
@@ -118,13 +111,12 @@ class ScreenCapture(StaleDetectionMixin):
         return False
 
     def _try_mss(self):
-        """mss GDI 캡처 시도 — 주 모니터(좌표 원점) 자동 탐색."""
         try:
             self._sct = mss.mss()
             monitors = self._sct.monitors
             clog("[mss] monitors: %s", monitors)
 
-            # 주 모니터 = left=0, top=0 (Windows 좌표 원점)
+            # Windows places the primary monitor at the origin
             target_idx = None
             for i in range(1, len(monitors)):
                 if monitors[i]['left'] == 0 and monitors[i]['top'] == 0:
@@ -158,7 +150,7 @@ class ScreenCapture(StaleDetectionMixin):
             return False
 
     def _grab_mss(self):
-        """mss 프레임 캡처 → RGB → grid 크기 resize."""
+        """Return (rows, cols, 3) uint8 RGB in grid size, or None."""
         if self._sct is None or self._mss_monitor is None:
             return None
         try:
@@ -176,10 +168,6 @@ class ScreenCapture(StaleDetectionMixin):
         except Exception as e:
             clog("[mss] grab 예외: %s", e)
             return None
-
-    # ══════════════════════════════════════════════════════════════
-    #  StaleDetectionMixin 구현
-    # ══════════════════════════════════════════════════════════════
 
     def _do_grab(self):
         if self._mode == "mss":
@@ -240,10 +228,6 @@ class ScreenCapture(StaleDetectionMixin):
             clog("[dxcam] recreate 예외: %s", e)
             self.camera = None
 
-    # ══════════════════════════════════════════════════════════════
-    #  공개 API
-    # ══════════════════════════════════════════════════════════════
-
     def grab(self):
         with self._lock:
             return self._grab_with_stale_detection()
@@ -251,10 +235,6 @@ class ScreenCapture(StaleDetectionMixin):
     def _recreate(self):
         clog("[capture] recreate (외부)")
         self._do_recreate()
-
-    # ══════════════════════════════════════════════════════════════
-    #  정리
-    # ══════════════════════════════════════════════════════════════
 
     def _destroy_dxcam(self):
         if self.camera is not None:

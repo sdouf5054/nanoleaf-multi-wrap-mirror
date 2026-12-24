@@ -1,16 +1,14 @@
-"""LED 레이아웃 — 위치 계산 + 가중치 행렬 빌드"""
+"""LED positions on the screen and the matrix that averages screen pixels for each LED."""
 
 import numpy as np
 
-# 세로 모드 시 변 매핑 회전 (시계방향 90도 회전된 모니터 기준)
-# 모니터를 시계방향 90도 회전: 물리적 left → 화면상 top
+# Monitor turned 90° clockwise: its physical left side shows the top of the image
 _ROTATE_CW = {"left": "top", "top": "right", "right": "bottom", "bottom": "left"}
-# 반시계방향 90도 회전: 물리적 left → 화면상 bottom
+# Monitor turned 90° counterclockwise
 _ROTATE_CCW = {"left": "bottom", "top": "left", "right": "top", "bottom": "right"}
 
 
 def _rotate_segments(segments, rotation):
-    """segments의 side를 회전 방향에 따라 변환"""
     if rotation == "cw":
         rmap = _ROTATE_CW
     elif rotation == "ccw":
@@ -33,22 +31,16 @@ def _is_counterclockwise(segments):
 
 def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto",
                       portrait_rotation="cw"):
-    """
-    설정의 segments 정보로 각 LED의 화면 좌표와 변 방향을 계산.
-
-    Args:
-        screen_w, screen_h: 화면 해상도
-        segments: list of {"start": int, "end": int, "side": str},
-            스트립을 따라가는 순서 (변의 순서로 감는 방향을 판단)
-        led_count: 총 LED 수
-        orientation: "landscape", "portrait", "auto"
-        portrait_rotation: "cw" (시계방향) 또는 "ccw" (반시계방향)
+    """Args:
+        segments: [{"start": int, "end": int, "side": str}] in the order of the strip;
+            the order of the sides gives the winding direction
+        orientation: "landscape", "portrait" or "auto"
+        portrait_rotation: "cw" or "ccw"
 
     Returns:
-        positions: np.array (led_count, 2)
-        sides: list of str
+        positions: (led_count, 2) x and y in pixels
+        sides: list of "top", "bottom", "left", "right"
     """
-    # 세로 모드 감지 및 변 회전
     is_portrait = False
     if orientation == "auto":
         is_portrait = screen_h > screen_w
@@ -65,14 +57,12 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
     for seg in segments:
         start, end, side = seg["start"], seg["end"], seg["side"]
 
-        # ★ 절대값으로 길이 계산 → 오름차순/내림차순 모두 정확히 처리
         n = abs(start - end)
 
-        # ★ 길이 0인 세그먼트(중복 코너)는 안전하게 스킵
+        # duplicate corner
         if n == 0:
             continue
 
-        # ★ 진행 방향에 따른 step 결정 (내림차순: -1, 오름차순: +1)
         step = -1 if start > end else 1
 
         for i in range(n):
@@ -94,7 +84,7 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
                 positions[led_idx] = [x, y]
                 sides[led_idx] = side
 
-    # 미할당 LED → 인접 LED에서 복사
+    # LEDs outside all segments copy their nearest assigned neighbour
     for i in range(led_count):
         if positions[i, 0] == 0 and positions[i, 1] == 0:
             for offset in range(1, led_count):
@@ -116,13 +106,10 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
 
 def build_weight_matrix(screen_w, screen_h, led_positions, led_sides,
                         grid_cols, grid_rows, decay_radius, parallel_penalty):
-    """
-    타원형 감쇠 가중치 행렬.
-    변에 수직 방향은 넓게, 평행 방향은 좁게.
+    """Return (n_leds, n_grid) weights with an elliptical falloff.
 
-    decay_radius / parallel_penalty:
-        float → 모든 변에 동일 적용
-        dict  → {"top": v, "bottom": v, "left": v, "right": v} 변별 값
+    The falloff is wide at right angles to the edge and narrow along it.
+    decay_radius, parallel_penalty: float for all sides, or {"top": v, ...} per side
     """
     n_leds = led_positions.shape[0]
     n_cells = grid_rows * grid_cols
@@ -136,7 +123,6 @@ def build_weight_matrix(screen_w, screen_h, led_positions, led_sides,
 
     diag = np.sqrt(screen_w ** 2 + screen_h ** 2)
 
-    # 변별 값 해석 헬퍼
     def _get(param, side, default):
         if isinstance(param, dict):
             return param.get(side, default)

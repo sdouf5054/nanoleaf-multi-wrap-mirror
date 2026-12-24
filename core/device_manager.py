@@ -1,19 +1,11 @@
-"""DeviceManager — Nanoleaf USB 장치의 공유 연결 관리
-
-PySide6 포팅: pyqtSignal → Signal, QObject → QObject
-로직은 원본과 동일 (ADR-034 KEEP).
-"""
-
 from PySide6.QtCore import QObject, Signal
 from core.device import NanoleafDevice
 
 
 class DeviceManager(QObject):
-    """앱 전체에서 공유되는 Nanoleaf USB 장치 관리자.
-
-    Signals:
-        connection_changed(bool, str): (연결 여부, 소유자 이름)
-        force_released(str): 강제 해제 시 이전 소유자 이름
+    """Signals:
+        connection_changed(connected, owner)
+        force_released(previous owner)
     """
 
     connection_changed = Signal(bool, str)

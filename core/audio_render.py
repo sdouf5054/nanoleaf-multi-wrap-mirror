@@ -1,28 +1,17 @@
-"""오디오 렌더링 — pulse/spectrum/wave/dynamic 벡터화 렌더러
+"""Numpy renderers of the audio modes pulse, spectrum, wave and dynamic.
 
-engine_utils.py에서 분리. 순수 numpy 모듈.
+build_base_color_array(), band_color_vectorized()     LED colours before the audio reaction
+vectorized_render_pulse / _spectrum / _wave / _dynamic -> (n_leds, 3) float32 RGB 0-255
+wave_tick_pulses(), dynamic_tick_ripples()            advance the state of the moving effects
 
-포함:
-  build_base_color_array      — LED 기본 색상 배열 생성
-  band_color_vectorized       — 무지개 키포인트 → RGB
-  vectorized_render_pulse     — Pulse 모드 렌더링
-  vectorized_render_spectrum  — Spectrum 모드 렌더링
-  vectorized_render_wave      — Wave 모드 렌더링
-  vectorized_render_dynamic   — Dynamic 모드 렌더링
-  WavePulse, wave_tick_pulses — Wave 상태 관리
-  DynamicRipple, dynamic_tick_ripples — Dynamic 상태 관리
+min_brightness_mode: how energy 0-1 maps to an intensity
+    "floor"  max(min_brightness, energy)
+    "remap"  min_brightness + energy * (1 - min_brightness)
 
-[min_brightness_mode 추가]
-  4개 렌더러에 min_brightness_mode 파라미터 추가:
-  - "floor": 기존 방식. max(min_b, energy) — min_b 이하 클램핑
-  - "remap": min_b + energy * (1.0 - min_b) — 전 구간 선형 리매핑
+Side effect: the tick functions change the passed list in place.
 """
 
 import numpy as np
-
-# ══════════════════════════════════════════════════════════════════
-#  무지개 키포인트 + 색상 배열 생성
-# ══════════════════════════════════════════════════════════════════
 
 RAINBOW_KEYPOINTS = np.array([
     [0.000, 255,   0,   0],
@@ -37,7 +26,7 @@ RAINBOW_KEYPOINTS = np.array([
 
 
 def band_color_vectorized(t_array):
-    """밴드 위치 배열 (n,) → RGB 배열 (n, 3)."""
+    """Map positions 0-1 on the rainbow to (n, 3) float32 RGB 0-255."""
     t = np.clip(t_array, 0.0, 1.0)
     n = len(t)
     result = np.zeros((n, 3), dtype=np.float32)
@@ -65,7 +54,7 @@ def band_color_vectorized(t_array):
 
 def build_base_color_array(led_band_indices, n_bands, rainbow=True,
                            solid_color=None, screen_colors=None):
-    """전체 LED의 기본 색상 배열을 한 번에 생성."""
+    """Return (n_leds, 3) RGB 0-255. screen_colors wins over rainbow, rainbow over solid_color."""
     n_leds = len(led_band_indices)
 
     if screen_colors is not None:
@@ -81,16 +70,7 @@ def build_base_color_array(led_band_indices, n_bands, rainbow=True,
     return np.full((n_leds, 3), 255.0, dtype=np.float32)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  min_brightness 적용 헬퍼
-# ══════════════════════════════════════════════════════════════════
-
 def _apply_min_brightness_scalar(min_brightness, raw_energy, mode="floor"):
-    """스칼라 에너지 값에 min_brightness 적용.
-
-    floor:  max(min_b, raw) — min_b 이하 클램핑
-    remap:  min_b + raw * (1.0 - min_b) — 전 구간 선형 리매핑
-    """
     if mode == "remap":
         return min_brightness + raw_energy * (1.0 - min_brightness)
     else:
@@ -98,30 +78,15 @@ def _apply_min_brightness_scalar(min_brightness, raw_energy, mode="floor"):
 
 
 def _apply_min_brightness_array(min_brightness, raw_energy, mode="floor"):
-    """배열 에너지 값에 min_brightness 적용.
-
-    floor:  np.maximum(min_b, raw) — min_b 이하 클램핑
-    remap:  min_b + raw * (1.0 - min_b) — 전 구간 선형 리매핑
-    """
     if mode == "remap":
         return min_brightness + raw_energy * (1.0 - min_brightness)
     else:
         return np.maximum(min_brightness, raw_energy)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  Pulse 렌더링
-# ══════════════════════════════════════════════════════════════════
-
 def vectorized_render_pulse(base_colors, bass, mid, high,
                             min_brightness, audio_brightness,
                             min_brightness_mode="floor"):
-    """벡터화된 Pulse 렌더링.
-
-    min_brightness_mode:
-        "floor": intensity = max(min_b, bass) * brightness
-        "remap": intensity = (min_b + bass * (1 - min_b)) * brightness
-    """
     intensity = _apply_min_brightness_scalar(
         min_brightness, bass, min_brightness_mode
     ) * audio_brightness
@@ -136,19 +101,9 @@ def vectorized_render_pulse(base_colors, bass, mid, high,
     return leds
 
 
-# ══════════════════════════════════════════════════════════════════
-#  Spectrum 렌더링
-# ══════════════════════════════════════════════════════════════════
-
 def vectorized_render_spectrum(base_colors, led_band_indices, spectrum,
                                min_brightness, audio_brightness,
                                min_brightness_mode="floor"):
-    """벡터화된 Spectrum 렌더링.
-
-    min_brightness_mode:
-        "floor": intensity = max(min_b, energy) * brightness
-        "remap": intensity = (min_b + energy * (1 - min_b)) * brightness
-    """
     n_bands = len(spectrum)
 
     band_lo = np.clip(np.floor(led_band_indices).astype(np.int32), 0, n_bands - 1)
@@ -165,11 +120,6 @@ def vectorized_render_spectrum(base_colors, led_band_indices, spectrum,
     return leds.astype(np.float32)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  Wave 모드 — 펄스 큐 + 렌더링
-# ══════════════════════════════════════════════════════════════════
-
-# Wave 파라미터 상수
 WAVE_SPEED_DEFAULT = 1.4
 WAVE_SPEED_MIN = 0.4
 WAVE_SPEED_MAX = 8.0
@@ -184,13 +134,12 @@ WAVE_ONSET_DELTA = 0.02
 
 
 def wave_speed_from_slider(slider_pct):
-    """슬라이더 값(0~100) → 실제 wave speed 변환."""
+    """Map 0-100 to half perimeters per second."""
     t = slider_pct / 100.0
     return WAVE_SPEED_MIN + t * (WAVE_SPEED_MAX - WAVE_SPEED_MIN)
 
 
 class WavePulse:
-    """하나의 Wave 펄스 상태."""
     __slots__ = ("position", "energy", "age", "color_t")
 
     def __init__(self, energy, color_t=0.0):
@@ -202,7 +151,7 @@ class WavePulse:
 
 def wave_tick_pulses(pulses, dt, bass, prev_bass, last_spawn_time,
                      current_time, speed=WAVE_SPEED_DEFAULT):
-    """펄스 큐 업데이트."""
+    """Change pulses in place and return the time of the last new pulse. Times in seconds."""
     for p in pulses:
         p.position += speed * dt
         p.age += dt
@@ -228,15 +177,8 @@ def vectorized_render_wave(base_colors, led_norm_y, pulses,
                            min_brightness, audio_brightness,
                            speed=WAVE_SPEED_DEFAULT,
                            min_brightness_mode="floor"):
-    """Wave 모드 렌더링 — 비대칭 가우시안 + additive blending.
-
-    min_brightness_mode:
-        "floor": 바닥이 min_b, 펄스가 그 위에 additive
-        "remap": 펄스 합산(0~1+) → min_b + raw * (1 - min_b) 리매핑
-    """
     n_leds = len(led_norm_y)
 
-    # ── raw intensity: 펄스 기여만 누적 (바닥 0) ──
     raw_intensity = np.zeros(n_leds, dtype=np.float64)
 
     speed_ratio = max(speed / WAVE_SPEED_DEFAULT, 1.0)
@@ -256,7 +198,6 @@ def vectorized_render_wave(base_colors, led_norm_y, pulses,
     tilt_factor = 1.0 + led_norm_y * WAVE_TILT_COMP
     raw_intensity *= tilt_factor
 
-    # ── min_brightness 적용 ──
     intensity = _apply_min_brightness_array(
         min_brightness, raw_intensity, min_brightness_mode
     )
@@ -266,10 +207,6 @@ def vectorized_render_wave(base_colors, led_norm_y, pulses,
 
     return leds.astype(np.float32)
 
-
-# ══════════════════════════════════════════════════════════════════
-#  Dynamic 모드 — Slot + Envelope Follower
-# ══════════════════════════════════════════════════════════════════
 
 DYN_ONSET_DELTA_BASE = 0.012
 DYN_ONSET_BASS_MIN = 0.12
@@ -297,7 +234,6 @@ DYN_SLOT_DEATH_THRESHOLD = 0.015
 
 
 class DynamicRipple:
-    """하나의 Dynamic slot."""
     __slots__ = ("center_t", "radius", "target_energy", "envelope",
                  "age", "last_onset_time", "color_offset",
                  "width_core", "width_halo")
@@ -332,7 +268,6 @@ def dynamic_tick_ripples(ripples, dt, bass, mid, high,
                          prev_bass=0.0, side_t_ranges=None,
                          attack=0.5, release=0.5, sensitivity=1.0,
                          raw_bass=None, prev_raw_bass=0.0):
-    """Dynamic Slot + Envelope Follower 업데이트."""
     env_attack = DYN_ENV_ATTACK_MIN + attack * (DYN_ENV_ATTACK_MAX - DYN_ENV_ATTACK_MIN)
     env_release = DYN_ENV_RELEASE_MAX - release * (DYN_ENV_RELEASE_MAX - DYN_ENV_RELEASE_MIN)
 
@@ -441,15 +376,8 @@ def _pick_position_proportional(side_t_ranges):
 def vectorized_render_dynamic(base_colors, perimeter_t, ripples,
                               high, min_brightness, audio_brightness,
                               min_brightness_mode="floor"):
-    """Dynamic envelope follower 렌더링.
-
-    min_brightness_mode:
-        "floor": 바닥이 min_b, ripple 기여가 그 위에 additive
-        "remap": ripple 합산(0~1) → min_b + raw * (1 - min_b) 리매핑
-    """
     n_leds = len(perimeter_t)
 
-    # ── raw intensity: ripple 기여만 누적 (바닥 0) ──
     raw_intensity = np.zeros(n_leds, dtype=np.float64)
 
     for r in ripples:
@@ -468,7 +396,6 @@ def vectorized_render_dynamic(base_colors, perimeter_t, ripples,
 
     np.minimum(raw_intensity, 1.0, out=raw_intensity)
 
-    # ── min_brightness 적용 ──
     intensity = _apply_min_brightness_array(
         min_brightness, raw_intensity, min_brightness_mode
     )

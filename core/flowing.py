@@ -1,95 +1,60 @@
-"""Flowing 모드 — 화면 색 기반 컬러 플로우 렌더링
+"""Flowing effect: dominant screen colours rotate clockwise around the monitor.
 
-[Phase 4] 하이브리드 전용. 화면에서 추출한 dominant colors가
-LED 둘레를 시계방향으로 회전하며, 음악 에너지에 따라
-밝기와 속도가 변화.
+FlowPalette(n_colors)
+    update_from_screen(per_led_colors)   extract a new palette and start the crossfade
+    tick(dt, bass, mid, high, base_speed)
+render_flowing(clockwise_t, palette, ...) -> (n_leds, 3) float32 RGB 0-255
 
-[Hotfix v3] 유령 색 즉시 퇴출:
-  기존 문제: warm start K-means가 화면에 없는 이전 색을 끌어당김.
-  stale_count 기반 감지는 3주기(~9초)가 걸리고,
-  warm start가 매번 유사한 유령 색을 재생성하여 stale_count가 리셋됨.
-
-  해결: fresh 추출(warm start 없이)과 warm 추출 결과를 직접 비교.
-  warm 결과의 각 색이 fresh 결과의 어떤 색과도 멀면 "유령"으로 판단하고
-  해당 slot을 fresh 색으로 즉시 교체. 1주기만에 해결.
-
-  추가: _prev_centroids를 항상 최종 결과(유령 교체 후)로 갱신하여
-  다음 갱신에서 유령이 warm start에 재투입되는 것을 원천 차단.
-
-[Refactor] HSV 변환 함수를 core.hsv_utils로 통합
-- 로컬 _rgb_to_hsv, _hsv_to_rgb, _lerp_hsv 제거
-- hsv_utils.rgb_to_hsv, hsv_utils.hsv_to_rgb, hsv_utils.lerp_hsv 사용
+Used with audio (bass changes brightness and speed, mid the hue drift) and for plain mirroring (energies 0).
 """
 
 import numpy as np
 from core.color_extract import extract_dominant_colors
 from core.hsv_utils import rgb_to_hsv, hsv_to_rgb, lerp_hsv
 
-# ══════════════════════════════════════════════════════════════════
-#  상수
-# ══════════════════════════════════════════════════════════════════
+FLOW_N_COLORS = 5
+FLOW_BASE_SPEED = 0.08         # perimeters per second
+FLOW_TRANSITION_DURATION = 2.0 # seconds
+FLOW_HSV_DRIFT_MAX = 0.15      # hue shift (0-1 scale) before the factor 0.016 in render_flowing
 
-FLOW_N_COLORS = 5              # 기본 blob 수
-FLOW_BASE_SPEED = 0.08         # 기본 회전 속도 (초당 둘레 비율)
-FLOW_TRANSITION_DURATION = 2.0 # palette crossfade 시간 (초)
-FLOW_HSV_DRIFT_MAX = 0.15      # hue 일렁임 최대 속도
+FLOW_WIDTH_MIN = 0.04          # share of the perimeter; colour with a small area
+FLOW_WIDTH_MAX = 0.08          # colour with a large area
 
-# 가우시안 blob 기본 크기
-FLOW_WIDTH_MIN = 0.04          # 면적 작은 색 — 좁은 blob
-FLOW_WIDTH_MAX = 0.08          # 면적 큰 색 — 넓은 blob
+FLOW_BRIGHTNESS_MIN = 0.9      # colour with a small area
+FLOW_BRIGHTNESS_MAX = 1.2      # colour with a large area
 
-# 밝기 범위
-FLOW_BRIGHTNESS_MIN = 0.9      # 면적 작은 색
-FLOW_BRIGHTNESS_MAX = 1.2      # 면적 큰 색
+FLOW_BASS_BRIGHT_RANGE = 0.6   # added at bass = 1
+FLOW_MID_DRIFT_BOOST = 0.5     # relative drift increase at mid = 1
+FLOW_BASS_SPEED_BOOST = 0.02   # perimeters per second at bass = 1
 
-# 음악 반응
-FLOW_BASS_BRIGHT_RANGE = 0.6   # bass=1일 때 추가 밝기
-FLOW_MID_DRIFT_BOOST = 0.5     # mid가 hsv_drift 진폭에 미치는 배수
-FLOW_BASS_SPEED_BOOST = 0.02   # bass가 초당 phase에 추가하는 양
-
-# warm start 리셋 임계값
+# RGB distance from the previous palette, average and largest
 _WARM_START_RESET_THRESHOLD = 80.0
 _WARM_START_PER_CENTROID_THRESHOLD = 120.0
 
-# ★ [v3] 유령 색 감지 임계값
-# warm 결과의 한 색이 fresh 결과의 모든 색과 이 거리 이상이면 "유령"
+# RGB distance to every colour now on the screen
 _GHOST_DISTANCE_THRESHOLD = 60.0
 
-# 기본 초기 색상 (첫 화면 캡처 전 fallback)
+# Shown until the first screen frame arrives
 _DEFAULT_INIT_COLORS = np.array([
-    [255, 200, 150],  # 따뜻한 흰색
-    [200, 150, 255],  # 연보라
-    [150, 220, 255],  # 연하늘
-    [255, 180, 100],  # 주황빛
-    [180, 255, 200],  # 민트
+    [255, 200, 150],  # warm white
+    [200, 150, 255],  # light purple
+    [150, 220, 255],  # sky blue
+    [255, 180, 100],  # orange
+    [180, 255, 200],  # mint
 ], dtype=np.float32)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  HSV 헬퍼 — hsv_utils 위에 flowing 전용 래퍼
-# ══════════════════════════════════════════════════════════════════
-
-# rgb_to_hsv, hsv_to_rgb, lerp_hsv는 core.hsv_utils에서 직접 사용
-
-
 def _smooth_step(t):
-    """Hermite 스무스 스텝."""
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
 
 
 def _min_dist_to_set(color, color_set):
-    """한 색과 색 집합 사이의 최소 유클리드 거리."""
     dists = np.sqrt(np.sum((color_set - color) ** 2, axis=1))
     return float(np.min(dists))
 
 
-# ══════════════════════════════════════════════════════════════════
-#  FlowBlob — 하나의 색상 덩어리
-# ══════════════════════════════════════════════════════════════════
-
 class FlowBlob:
-    """하나의 색상 blob."""
     __slots__ = (
         "color_current", "color_target", "color_start",
         "phase", "speed", "width", "brightness",
@@ -108,13 +73,7 @@ class FlowBlob:
         self.hsv_drift_phase = 0.0
 
 
-# ══════════════════════════════════════════════════════════════════
-#  FlowPalette — N개 blob 집합 + crossfade 관리
-# ══════════════════════════════════════════════════════════════════
-
 class FlowPalette:
-    """N개 FlowBlob + palette crossfade 상태."""
-
     def __init__(self, n_colors=FLOW_N_COLORS):
         self.n_colors = n_colors
         self.blobs = []
@@ -136,14 +95,10 @@ class FlowPalette:
             self.blobs.append(FlowBlob(color, phase, speed, width, brightness, drift))
 
     def update_from_screen(self, per_led_colors):
-        """새 palette 추출 + crossfade 시작.
-
-        [v3] fresh vs warm 비교로 유령 색 즉시 퇴출.
-        """
+        """per_led_colors: (n, 3) RGB 0-255."""
         if per_led_colors is None or len(per_led_colors) == 0:
             return
 
-        # ── 1단계: fresh 추출 (화면의 실제 색) ──
         fresh_colors, fresh_ratios = extract_dominant_colors(
             per_led_colors,
             n_colors=self.n_colors,
@@ -151,7 +106,6 @@ class FlowPalette:
             prev_centroids=None,
         )
 
-        # ── 2단계: warm start 판단 ──
         use_warm_start = False
         if self._prev_centroids is not None:
             per_centroid_dists = np.sqrt(np.sum(
@@ -165,7 +119,6 @@ class FlowPalette:
                 and max_dist < _WARM_START_PER_CENTROID_THRESHOLD
             )
 
-        # ── 3단계: 추출 + 유령 교체 ──
         if use_warm_start:
             warm_colors, warm_ratios = extract_dominant_colors(
                 per_led_colors,
@@ -174,7 +127,7 @@ class FlowPalette:
                 prev_centroids=self._prev_centroids,
             )
 
-            # ★ 유령 감지: warm 결과의 각 색이 fresh의 모든 색과 먼 경우
+            # Warm-started K-means can hold on to colours that left the screen
             final_colors = warm_colors.copy()
             final_ratios = warm_ratios.copy()
 
@@ -191,7 +144,6 @@ class FlowPalette:
         else:
             colors, ratios = fresh_colors, fresh_ratios
 
-        # ── 4단계: blob에 새 target 설정 ──
         for i in range(min(len(self.blobs), self.n_colors)):
             blob = self.blobs[i]
             blob.color_start = blob.color_current.copy()
@@ -201,13 +153,11 @@ class FlowPalette:
             blob.width = FLOW_WIDTH_MIN + area * (FLOW_WIDTH_MAX - FLOW_WIDTH_MIN)
             blob.brightness = FLOW_BRIGHTNESS_MIN + area * (FLOW_BRIGHTNESS_MAX - FLOW_BRIGHTNESS_MIN)
 
-        # ★ 유령 교체 후의 최종 결과를 저장
         self._prev_centroids = colors.copy()
         self.transition_progress = 0.0
 
     def tick(self, dt, bass, mid, high, base_speed=FLOW_BASE_SPEED):
-        """매 프레임: phase 진행 + crossfade."""
-        # ── 1. Palette crossfade: color_start → color_target 절대 보간 ──
+        """dt in seconds, energies 0-1, base_speed in perimeters per second."""
         if self.transition_progress < 1.0:
             self.transition_progress += dt / self.transition_duration
             self.transition_progress = min(1.0, self.transition_progress)
@@ -216,7 +166,6 @@ class FlowPalette:
         for blob in self.blobs:
             blob.color_current = lerp_hsv(blob.color_start, blob.color_target, t)
 
-        # ── 2. Phase 진행 (회전) ──
         for blob in self.blobs:
             speed_offset = blob.speed - FLOW_BASE_SPEED
             effective_speed = base_speed + speed_offset
@@ -224,39 +173,27 @@ class FlowPalette:
             blob.phase += bass * FLOW_BASS_SPEED_BOOST * dt
             blob.phase %= 1.0
 
-        # ── 3. drift phase 진행 ──
         for blob in self.blobs:
             blob.hsv_drift_phase += dt * 1.5
 
 
-# ══════════════════════════════════════════════════════════════════
-#  렌더링
-# ══════════════════════════════════════════════════════════════════
-
 def render_flowing(clockwise_t, palette, bass, brightness, mid=0.0,
                    min_brightness=0.05):
-    """FlowPalette → (n_leds, 3) float32 RGB.
-
-    [Hotfix] drift를 렌더링 시점에 적용:
-    - blob.color_current(순수 crossfade 결과)에서 hue를 미세 변동
-    - color_current 자체는 변형하지 않음 → crossfade 수렴에 영향 없음
-    """
+    """clockwise_t: LED positions 0-1. min_brightness is the level at bass = 0, limited to 0.02 or more."""
     n_leds = len(clockwise_t)
     rgb = np.zeros((n_leds, 3), dtype=np.float64)
 
     for blob in palette.blobs:
-        # 1. 둘레 거리 (circular)
         delta = clockwise_t - blob.phase
         delta = delta - np.round(delta)
 
-        # 2. 가우시안
         w = blob.width
         if w <= 0:
             continue
         two_sigma_sq = 2.0 * w * w
         influence = np.exp(-(delta * delta) / two_sigma_sq)
 
-        # 3. ★ drift를 렌더링 시점에 적용 (color_current를 변형하지 않음)
+        # color_current stays unshifted so that the crossfade still ends on its target
         render_color = blob.color_current
         if blob.hsv_drift_rate > 0:
             drift_amp = blob.hsv_drift_rate * (1.0 + mid * FLOW_MID_DRIFT_BOOST)
@@ -264,16 +201,14 @@ def render_flowing(clockwise_t, palette, bass, brightness, mid=0.0,
             h_delta = drift_amp * 0.016 * np.sin(blob.hsv_drift_phase + blob.phase * 6.28)
             render_color = hsv_to_rgb((h + h_delta) % 1.0, s, v)
 
-        # 4. 색상 × 밝기 × influence → additive blend
         color_scaled = render_color * blob.brightness * influence[:, np.newaxis]
         rgb += color_scaled
 
-    # 5. 음악 반응
     bass_floor = max(min_brightness, 0.02)
     bass_mod = bass_floor + bass * FLOW_BASS_BRIGHT_RANGE
     rgb *= bass_mod * brightness
 
-    # 6. Soft clamp (색조 보호)
+    # Scaling all channels keeps the hue
     max_per_led = rgb.max(axis=1, keepdims=True)
     scale = np.where(max_per_led > 255, 255.0 / max_per_led, 1.0)
     rgb *= scale

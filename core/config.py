@@ -1,29 +1,17 @@
-"""설정 관리 — config.json 로드/저장 (Phase 0 통합)
+"""Loading and saving of config.json.
 
-[변경 이력]
-- DEFAULT_CONFIG에 audio_wave, audio_dynamic, audio_flowing 키 추가
-- options에 default_display_enabled / default_audio_enabled 추가
-- options.audio_state에 color_effect, gradient 슬라이더 값, min_brightness 포함
-- options.hybrid_state → options.audio_state로 통합 (마이그레이션)
-- master_brightness를 mirror 섹션에 추가
-- _migrate_config(): 기존 config.json을 새 구조로 안전하게 변환
+DEFAULT_CONFIG
+load_config() -> dict with missing keys filled from DEFAULT_CONFIG
+save_config(config)
+get_config_dir(): directory of config.json and presets/
+get_log_dir(default): directory for log files
 
-[Phase 8 변경]
-- _migrate_config: default_mode 마이그레이션 후 삭제 (중복 실행 방지)
-- auto_start_mirror → auto_start_engine 마이그레이션 추가
+Location of the directory:
+    macOS app            ~/Library/Application Support/NanoleafMirror
+    otherwise            next to the program if config.json is there or it is writable
+    read-only program    %APPDATA%/NanoleafMirror (macOS: as for the app)
 
-[Phase 9 변경]
-- ★ 각 audio 모드에 min_brightness 기본값 추가 (모드별 독립 저장)
-
-[미디어 연동 추가]
-- options에 default_media_enabled: False 추가
-
-[exe 배포]
-- ★ _config_dir(): 쓰기 가능한 디렉토리를 결정하는 단일 함수 추가
-  - exe 폴더에 쓰기 가능하면 그대로 사용 (portable 배포)
-  - 실패 시 %APPDATA%/NanoleafMirror/ 로 fallback
-  - macOS .app: always ~/Library/Application Support/NanoleafMirror/
-- save_config / load_config / _config_path 가 _config_dir() 공유
+Side effect: load_config() writes the defaults if config.json does not exist.
 """
 
 import json
@@ -59,7 +47,7 @@ DEFAULT_CONFIG = {
     },
     "mirror": {
         "monitor_index": 0,
-        "monitor_id": "auto",       # macOS 전용 — core/display_macos.py 참고
+        "monitor_id": "auto",       # macOS only; see core/display_macos.py
         "target_fps": 36,
         "grid_cols": 64,
         "grid_rows": 32,
@@ -194,14 +182,7 @@ DEFAULT_CONFIG = {
 
 
 def _deep_merge(base, override):
-    """base dict에 override를 재귀적으로 병합합니다.
-
-    규칙:
-    - base에만 있는 키 → 유지 (새 버전에서 추가된 기본값 보존)
-    - override에만 있는 키 → 유지 (사용자 커스텀 값 보존)
-    - 양쪽 모두 dict인 키 → 재귀 병합
-    - 그 외 (list, 스칼라 등) → override 값 우선
-    """
+    """Merge override into base in place. Only dicts are merged; lists are replaced."""
     for key, override_val in override.items():
         if (
             key in base
@@ -215,26 +196,21 @@ def _deep_merge(base, override):
 
 
 def _migrate_config(config):
-    """기존 config.json 구조를 새 구조로 마이그레이션.
+    """Convert keys of older versions in place. Existing new keys win, except for default_mode.
 
-    안전하게 동작: 이미 마이그레이션된 config에 대해서도 무해.
-
-    [1] default_mode → default_display_enabled + default_audio_enabled
-    [2] hybrid_state → audio_state로 통합
-    [3] mirror.brightness → mirror.master_brightness (없으면 복사)
-    [4] auto_start_mirror → auto_start_engine (키 이름 변경)
+    default_mode       -> default_display_enabled, default_audio_enabled
+    hybrid_state       -> audio_state
+    mirror.brightness  -> mirror.master_brightness
+    auto_start_mirror  -> auto_start_engine
     """
     opts = config.get("options", {})
 
-    # ── [1] default_mode → 토글 기본값 ──
-    #   ★ 마이그레이션 후 삭제하여 다음 로드 시 재실행 방지
     if "default_mode" in opts:
         mode = opts["default_mode"]
         opts["default_display_enabled"] = mode in ("mirror", "hybrid")
         opts["default_audio_enabled"] = mode in ("audio", "hybrid")
         del opts["default_mode"]
 
-    # ── [2] hybrid_state → audio_state 통합 ──
     if "hybrid_state" in opts:
         hybrid = opts["hybrid_state"]
         audio = opts.setdefault("audio_state", {})
@@ -258,13 +234,10 @@ def _migrate_config(config):
             if key in hybrid and key not in audio:
                 audio[key] = hybrid[key]
 
-    # ── [3] master_brightness 초기화 ──
     mirror = config.get("mirror", {})
     if "master_brightness" not in mirror:
         mirror["master_brightness"] = mirror.get("brightness", 1.0)
 
-    # ── [4] auto_start_mirror → auto_start_engine ──
-    #   ★ 키 이름 변경: 기존 값을 새 키로 이전 후 삭제
     if "auto_start_mirror" in opts and "auto_start_engine" not in opts:
         opts["auto_start_engine"] = opts["auto_start_mirror"]
     if "auto_start_mirror" in opts:
@@ -273,12 +246,7 @@ def _migrate_config(config):
     return config
 
 
-# ══════════════════════════════════════════════════════════════════
-#  ★ 경로 결정 — portable 우선, fallback to %APPDATA%
-# ══════════════════════════════════════════════════════════════════
-
 def _exe_dir():
-    """exe(또는 스크립트) 기준 디렉토리."""
     if getattr(sys, 'frozen', False):
         return os.path.dirname(sys.executable)
     return os.path.dirname(os.path.dirname(__file__))
@@ -289,18 +257,16 @@ def _is_mac_app():
 
 
 def _appdata_dir():
-    """%APPDATA%/NanoleafMirror/ 경로."""
+    """Falls back to the program directory if APPDATA is not set."""
     if sys.platform == "darwin":
         return os.path.expanduser("~/Library/Application Support/NanoleafMirror")
     appdata = os.environ.get("APPDATA")
     if appdata:
         return os.path.join(appdata, "NanoleafMirror")
-    # APPDATA 환경변수가 없는 경우 (극히 드묾) → exe 옆에 저장
     return _exe_dir()
 
 
 def _is_writable(directory):
-    """디렉토리에 쓰기 가능한지 테스트."""
     try:
         test_path = os.path.join(directory, ".write_test")
         with open(test_path, "w") as f:
@@ -311,18 +277,10 @@ def _is_writable(directory):
         return False
 
 
-# ★ 캐시: 앱 수명 동안 한 번만 결정
 _resolved_config_dir = None
 
 
 def _config_dir():
-    """config.json과 presets/를 저장할 디렉토리를 결정.
-
-    우선순위:
-    1. exe 폴더에 config.json이 이미 존재 → exe 폴더 (기존 설정 유지)
-    2. exe 폴더에 쓰기 가능 → exe 폴더 (portable 배포)
-    3. 위 두 조건 모두 실패 → %APPDATA%/NanoleafMirror/
-    """
     global _resolved_config_dir
     if _resolved_config_dir is not None:
         return _resolved_config_dir
@@ -335,17 +293,14 @@ def _config_dir():
 
     exe = _exe_dir()
 
-    # 기존 config.json이 exe 폴더에 있으면 무조건 거기 사용
     if os.path.exists(os.path.join(exe, "config.json")):
         _resolved_config_dir = exe
         return exe
 
-    # exe 폴더에 쓰기 가능하면 portable 모드
     if _is_writable(exe):
         _resolved_config_dir = exe
         return exe
 
-    # fallback: %APPDATA%
     appdata = _appdata_dir()
     os.makedirs(appdata, exist_ok=True)
     _resolved_config_dir = appdata
@@ -353,16 +308,10 @@ def _config_dir():
 
 
 def _config_path():
-    """config.json 경로."""
     return os.path.join(_config_dir(), "config.json")
 
 
 def load_config():
-    """config.json 로드. 없으면 기본값으로 생성.
-
-    ★ 재귀 deep merge로 중첩 dict의 새 키도 안전하게 보존합니다.
-    ★ 마이그레이션 적용: 기존 구조를 새 구조로 변환.
-    """
     path = _config_path()
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
@@ -377,21 +326,17 @@ def load_config():
 
 
 def save_config(config):
-    """config.json 저장."""
+    """Write errors are ignored."""
     path = _config_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
     except OSError:
-        pass  # 쓰기 실패 — 무시 (로그 없는 환경에서 조용히 실패)
+        pass
 
 
 def get_config_dir():
-    """외부에서 config 디렉토리를 참조할 때 사용 (preset.py 등).
-
-    ★ 공개 API — _config_dir()의 래퍼.
-    """
     return _config_dir()
 
 

@@ -1,19 +1,8 @@
-"""색상 추출 — K-means dominant color + letterbox 필터
+"""Dominant colours of a set of pixels, with numpy only.
 
-하이브리드 구역 distinctive, 미러링 N구역 distinctive,
-flowing palette, dynamic/wave screen 색에서 공통 사용.
-
-sklearn 의존성 없이 numpy만으로 구현.
-
-[Phase 1] 신규 파일
-[Hotfix] 점멸 방지 — warm start 순서 매칭 + EMA 스무딩 지원
-  - prev_centroids 전달 시 greedy matching으로 클러스터 순서 안정화
-  - extract_zone_dominant()에 prev_zone_colors + smoothing 파라미터 추가
-  - 채도 가중 정렬 옵션 (saturation_weight)
-
-[Refactor] HSV 변환 함수를 core.hsv_utils로 통합
-- 로컬 _saturation_of, _saturation_array, _amplify_saturation 제거
-- hsv_utils.saturation_of, saturation_array, amplify_saturation 사용
+extract_dominant_colors(pixels, n_colors, ...)            K-means palette
+extract_zone_dominant(per_led_colors, zone_map, n_zones, ...)   one colour per zone
+Colours are RGB 0-255. Pixels at or below black_threshold (max of R, G, B) are ignored.
 """
 
 import numpy as np
@@ -24,30 +13,21 @@ from core.hsv_utils import (
     amplify_saturation as _amplify_saturation,
 )
 
-# ── 상수 ──────────────────────────────────────────────────────────
-BLACK_THRESHOLD_DEFAULT = 15   # max(R,G,B) 기준 — 이하는 letterbox로 간주
-KMEANS_MAX_ITER = 10           # 75 LED에서 충분히 수렴
-KMEANS_CONVERGE_ATOL = 1.0    # centroid 변화 < 1.0이면 수렴 판정
+BLACK_THRESHOLD_DEFAULT = 15   # max(R, G, B); darker pixels count as letterbox bars
+KMEANS_MAX_ITER = 10           # enough to converge with 75 LEDs
+KMEANS_CONVERGE_ATOL = 1.0    # RGB distance per channel
 
-
-# ══════════════════════════════════════════════════════════════════
-#  공개 API
-# ══════════════════════════════════════════════════════════════════
 
 def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_DEFAULT,
                             prev_centroids=None, saturation_weight=0.0):
-    """픽셀 배열에서 dominant colors 추출.
-
-    Args:
-        pixels: (N, 3) float32 — RGB 0~255
-        n_colors: 추출할 색 수
-        black_threshold: max(R,G,B)가 이 값 이하인 픽셀은 무시
-        prev_centroids: (n_colors, 3) float32 또는 None — warm start용.
-        saturation_weight: float 0~1 — 정렬 시 채도 가중치.
+    """Args:
+        pixels: (n, 3)
+        prev_centroids: (n_colors, 3) start values from the previous call, or None
+        saturation_weight: 0-1, share of the saturation in the sort order; not used with prev_centroids
 
     Returns:
-        colors: (n_colors, 3) float32 — RGB, 스코어 내림차순
-        ratios: (n_colors,) float32 — 각 색의 면적 비율 (합≈1.0)
+        colors: (n_colors, 3) float32, most important first or in the order of prev_centroids
+        ratios: (n_colors,) float32 shares of the pixels, sum 1
     """
     pixels = np.asarray(pixels, dtype=np.float32)
 
@@ -55,7 +35,6 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
         fallback = np.full((n_colors, 3), 128.0, dtype=np.float32)
         return fallback, np.full(n_colors, 1.0 / n_colors, dtype=np.float32)
 
-    # 1. letterbox 필터
     valid = _filter_black_pixels(pixels, black_threshold)
 
     if len(valid) < max(n_colors, 3):
@@ -79,18 +58,15 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
         prev_centroids=prev_centroids,
     )
 
-    # 3. 정렬
     if prev_centroids is not None and prev_centroids.shape == (n_colors, 3):
-        # ★ warm start: 이전 centroid와 가장 가까운 순서로 매칭
+        # Keeps the order of the previous palette, so colours do not swap places
         order = _match_to_previous(centroids, prev_centroids)
     else:
-        # 스코어 기반 (면적 + 선택적 채도 가중)
         order = _score_order(centroids, counts, saturation_weight)
 
     centroids = centroids[order]
     counts = counts[order]
 
-    # 4. 비율 계산
     total = counts.sum()
     ratios = (counts / total).astype(np.float32) if total > 0 else np.full(
         n_colors, 1.0 / n_colors, dtype=np.float32
@@ -103,9 +79,11 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
                           black_threshold=BLACK_THRESHOLD_DEFAULT,
                           prev_zone_colors=None, smoothing=0.0,
                           saturation_boost=0.0):
-    """구역별 dominant color — per_led_to_zone_colors()의 대안.
+    """Return (n_zones, 3) float32: the median of each zone, mixed with its vivid pixels.
 
-    [Hotfix v4] 결정론적 median 기반 + 채도 우선순위.
+    prev_zone_colors: previous result, or None for no smoothing
+    smoothing: 0-1, weight of the previous colours for changes below 20; 0 from 80 on
+    saturation_boost: 0-1, share of the vivid pixels
     """
     per_led_colors = np.asarray(per_led_colors, dtype=np.float32)
     zone_map = np.asarray(zone_map, dtype=np.int32)
@@ -118,17 +96,14 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
 
         zone_pixels = per_led_colors[mask]
 
-        # letterbox 필터
         valid = _filter_black_pixels(zone_pixels, black_threshold)
         if len(valid) < 1:
             valid = zone_pixels
         if len(valid) == 0:
             continue
 
-        # 1. median (면적 기반 대표색)
         median_color = np.median(valid, axis=0)
 
-        # 2. 채도 부스트
         if saturation_boost > 0 and len(valid) >= 3:
             sats = _saturation_array(valid)
             median_sat = float(np.median(sats))
@@ -142,10 +117,8 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
                     high_pixels = valid[high_sat_mask]
                     high_sats = sats[high_sat_mask]
 
-                    # ★ 채도 증폭: HSV의 S를 끌어올려서 선명하게 복원
                     amplified = _amplify_saturation(high_pixels, high_sats)
 
-                    # 채도 가중 평균 (더 채도 높은 픽셀이 더 기여)
                     weights = high_sats / high_sats.sum()
                     high_sat_color = (amplified * weights[:, np.newaxis]).sum(axis=0)
 
@@ -161,7 +134,6 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
         else:
             zone_colors[zi] = median_color
 
-    # 적응형 EMA 스무딩
     if prev_zone_colors is not None and smoothing > 0:
         prev = np.asarray(prev_zone_colors, dtype=np.float32)
         for zi in range(n_zones):
@@ -185,12 +157,7 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
     return zone_colors
 
 
-# ══════════════════════════════════════════════════════════════════
-#  내부 함수
-# ══════════════════════════════════════════════════════════════════
-
 def _score_order(centroids, counts, saturation_weight=0.0):
-    """면적 + 선택적 채도 가중으로 정렬 순서 결정."""
     k = len(centroids)
     if saturation_weight <= 0:
         return np.argsort(-counts)
@@ -206,7 +173,7 @@ def _score_order(centroids, counts, saturation_weight=0.0):
 
 
 def _match_to_previous(centroids, prev_centroids):
-    """현재 centroid를 이전 centroid에 greedy matching."""
+    """Return the index of the closest free centroid for each previous one."""
     k = len(centroids)
     used = set()
     order = np.full(k, -1, dtype=np.int32)
@@ -225,7 +192,6 @@ def _match_to_previous(centroids, prev_centroids):
             order[pi] = best_ci
             used.add(best_ci)
 
-    # 미매칭 잔여 처리
     remaining = [ci for ci in range(k) if ci not in used]
     empty_slots = [pi for pi in range(k) if order[pi] == -1]
     for pi, ci in zip(empty_slots, remaining):
@@ -235,7 +201,6 @@ def _match_to_previous(centroids, prev_centroids):
 
 
 def _filter_black_pixels(pixels, threshold=BLACK_THRESHOLD_DEFAULT):
-    """밝기(max channel)가 threshold 이하인 픽셀 제거."""
     if len(pixels) == 0:
         return pixels
     brightness = pixels.max(axis=1)
@@ -243,7 +208,7 @@ def _filter_black_pixels(pixels, threshold=BLACK_THRESHOLD_DEFAULT):
 
 
 def _kmeans_numpy(pixels, k, max_iter=KMEANS_MAX_ITER, prev_centroids=None):
-    """numpy-only K-means — K-means++ 초기화 또는 warm start."""
+    """Return (centroids, labels, counts). prev_centroids: start values, or None for K-means++."""
     n = len(pixels)
 
     if n <= k:
@@ -289,7 +254,6 @@ def _kmeans_numpy(pixels, k, max_iter=KMEANS_MAX_ITER, prev_centroids=None):
 
 
 def _kmeans_pp_init(pixels, k):
-    """K-means++ 초기화."""
     n = len(pixels)
     centroids = np.zeros((k, 3), dtype=np.float32)
     idx = np.random.randint(n)

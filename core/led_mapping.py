@@ -1,28 +1,23 @@
-"""LED 매핑 — 둘레 좌표, 밴드 매핑, 구역 매핑
+"""Mapping of LEDs to perimeter positions, frequency bands and screen zones.
 
-engine_utils.py에서 분리. 순수 numpy + core.layout 의존.
+_compute_led_perimeter_t(config), compute_led_normalized_y(config)   0 = bottom centre, 1 = top centre
+_compute_led_clockwise_t(config)    0-1 clockwise, starting at the top left corner
+_compute_led_band_mapping(perimeter_t, n_bands, zone_weights)
+_build_led_zone_map_by_side(config, n_zones), per_led_to_zone_colors(...)
+compute_side_t_ranges(config)
 
-포함 함수:
-  _remap_t                      — 균등 둘레 비율 → 대역 비율 변환
-  _compute_led_perimeter_t      — LED 둘레 좌표 (하단 중앙 기준)
-  _compute_led_clockwise_t      — LED 시계방향 둘레 좌표
-  _compute_led_band_mapping     — LED별 밴드 인덱스
-  compute_led_normalized_y      — Wave 전파 위치
-  _build_led_zone_map_by_side   — LED → 화면 구역 매핑
-  per_led_to_zone_colors        — per-LED → 구역별 평균
-  compute_side_t_ranges         — 면별 clockwise_t 범위
+config is the whole config.json dict.
 """
 
 import numpy as np
 from core.layout import get_led_positions
 
 
-# ══════════════════════════════════════════════════════════════════
-#  둘레 비율 변환
-# ══════════════════════════════════════════════════════════════════
-
 def _remap_t(t, zone_weights):
-    """균등 둘레 비율 t(0~1)를 대역 비율에 맞게 색상/밴드 t로 변환."""
+    """Map perimeter position t (0-1) to a position on the frequency scale (0-1).
+
+    zone_weights: percentages of the perimeter for bass, mid and high, which each cover a third of the scale
+    """
     b_pct = zone_weights[0] / 100.0
     m_pct = zone_weights[1] / 100.0
     h_pct = zone_weights[2] / 100.0
@@ -49,10 +44,6 @@ def _remap_t(t, zone_weights):
         return t
 
 
-# ══════════════════════════════════════════════════════════════════
-#  LED 둘레 좌표
-# ══════════════════════════════════════════════════════════════════
-
 def _led_positions_on_grid(config):
     """Returns (screen_w, screen_h, positions, sides) for a virtual screen with the grid's aspect ratio."""
     mirror_cfg = config.get("mirror", {})
@@ -68,10 +59,9 @@ def _led_positions_on_grid(config):
 
 
 def _compute_led_perimeter_t(config):
-    """각 LED의 균등 둘레 비율 t(0~1)를 계산.
+    """Return (n_leds,) float64, from 0 at the bottom centre to 1 at the top centre.
 
-    하단 중앙(0.0) → 좌측은 시계방향 / 우측은 반시계방향으로
-    모니터 둘레를 타고 올라가서 → 상단 중앙(1.0)에서 합류.
+    The left and the right half of the monitor have the same values.
     """
     screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
     led_count = len(positions)
@@ -105,9 +95,9 @@ def _compute_led_perimeter_t(config):
 
 
 def _compute_led_clockwise_t(config):
-    """시계방향 한 바퀴 둘레 좌표 — 모든 LED가 고유 위치.
+    """Return (n_leds,) float64 0-1, different for every LED.
 
-    상단 좌측 코너(0.0) → 상단(→) → 우측(↓) → 하단(←) → 좌측(↑) → (1.0)
+    Starts at the top left corner: top, right, bottom, left.
     """
     screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
     led_count = len(positions)
@@ -139,20 +129,12 @@ def _compute_led_clockwise_t(config):
 
 
 def compute_led_normalized_y(config):
-    """Wave 모드용 LED 전파 위치 — 둘레 경로 기반.
-
-    Returns:
-        (n_leds,) float64 — 0(하단 중앙) ~ 1(상단 중앙)
-    """
+    """Return (n_leds,) float64, from 0 at the bottom centre to 1 at the top centre."""
     return _compute_led_perimeter_t(config)
 
 
-# ══════════════════════════════════════════════════════════════════
-#  밴드 매핑
-# ══════════════════════════════════════════════════════════════════
-
 def _compute_led_band_mapping(perimeter_t, n_bands, zone_weights):
-    """둘레 비율 + 대역 비율 → 각 LED의 밴드 인덱스."""
+    """Return (n_leds,) float64 band positions 0 to n_bands - 1, not rounded."""
     led_count = len(perimeter_t)
     band_indices = np.zeros(led_count, dtype=np.float64)
 
@@ -163,13 +145,8 @@ def _compute_led_band_mapping(perimeter_t, n_bands, zone_weights):
     return band_indices
 
 
-# ══════════════════════════════════════════════════════════════════
-#  구역 매핑
-# ══════════════════════════════════════════════════════════════════
-
-
 def _build_led_zone_map_by_side(config, n_zones):
-    """각 LED가 어느 screen zone에 매핑되는지 계산."""
+    """Return (n_leds,) int32 zone indices."""
     screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
     led_count = len(positions)
 
@@ -244,7 +221,7 @@ def _build_led_zone_map_by_side(config, n_zones):
 
 
 def per_led_to_zone_colors(per_led_colors, zone_map, n_zones):
-    """per-LED 색상 배열에서 구역별 평균 색상을 계산."""
+    """Return (n_zones, 3) float32 mean colours."""
     zone_colors = np.zeros((n_zones, 3), dtype=np.float32)
     zone_counts = np.zeros(n_zones, dtype=np.int32)
 
@@ -265,7 +242,7 @@ _SIDES = ("bottom", "left", "top", "right")
 
 
 def compute_side_t_ranges(config):
-    """각 면의 clockwise_t 범위를 계산."""
+    """Return {side: (lowest, highest clockwise position)}; (0.0, 0.0) for a side without LEDs."""
     screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
     led_count = len(positions)
 
