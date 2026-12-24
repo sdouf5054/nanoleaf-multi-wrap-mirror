@@ -25,7 +25,7 @@ import sys
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QGroupBox, QCheckBox, QLabel,
     QPushButton, QMessageBox, QHBoxLayout, QLineEdit, QFormLayout, QFrame,
-    QComboBox,
+    QComboBox, QScrollArea,
 )
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence
@@ -34,6 +34,7 @@ from core import startup_macos
 from core.config import save_config
 from core.platform import IS_MACOS
 from ui.dialogs import msg_info, msg_warning
+from ui.widgets.no_scroll_filter import NoScrollFilter
 from styles.palette import current as _pal_current
 
 # ── F13~F24 가상 키 매핑 ──
@@ -86,7 +87,7 @@ class HotkeyEdit(QLineEdit):
         self._listening = False; self._original_text = ""
         self.setPlaceholderText(placeholder); self.setReadOnly(True); self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setObjectName("hotkeyEdit")
-        self.setMinimumHeight(20)
+        self.setMinimumHeight(28)
 
     def _set_idle_style(self):
         self.setProperty("editState", "idle")
@@ -211,7 +212,15 @@ class OptionsTab(QWidget):
         verify_startup_path()
 
     def _build_ui(self):
-        layout = QVBoxLayout(self); layout.setSpacing(14)
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        container = QWidget()
+        layout = QVBoxLayout(container); layout.setSpacing(14)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        scroll.setWidget(container)
 
         # 테마
         theme_group = QGroupBox("테마")
@@ -223,6 +232,8 @@ class OptionsTab(QWidget):
         saved_theme = self.opt.get("theme", "light")
         self.combo_theme.setCurrentIndex(0 if saved_theme == "light" else 1)
         self.combo_theme.currentIndexChanged.connect(self._on_theme_changed)
+        self.combo_theme.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.combo_theme.installEventFilter(NoScrollFilter(self))
         theme_layout.addWidget(self.combo_theme)
         theme_hint = QLabel("옵션 저장해야 유지됩니다.")
         theme_hint.setProperty("role", "hint")
@@ -322,8 +333,10 @@ class OptionsTab(QWidget):
 
         # 저장
         btn_layout = QHBoxLayout()
+        btn_layout.setContentsMargins(10, 6, 10, 6)
         btn_save = QPushButton("옵션 저장"); btn_save.clicked.connect(self._save); btn_layout.addWidget(btn_save); btn_layout.addStretch()
-        layout.addLayout(btn_layout); layout.addStretch()
+        layout.addStretch()
+        outer.addLayout(btn_layout)
         self._on_hotkey_enabled_changed(self.chk_hotkey.checkState())
 
     def showEvent(self, event):
@@ -352,7 +365,7 @@ class OptionsTab(QWidget):
     def _reset_hotkeys(self):
         self.edit_toggle.setText("ctrl+shift+o"); self.edit_bright_up.setText("ctrl+shift+up"); self.edit_bright_down.setText("ctrl+shift+down")
         self.edit_audio_cycle.setText("ctrl+shift+a")
-        self.edit_compact_view.setText("ctrl+shift+c")
+        self.edit_compact_view.setText("ctrl+shift+s")
 
     def _on_theme_changed(self, _index):
         """★ 테마 콤보 변경 시 즉시 미리보기 적용."""

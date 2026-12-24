@@ -210,5 +210,62 @@ class TestMainWindowEngineControl(unittest.TestCase):
         self.assertFalse(self.win.engine_ctrl.is_running)
 
 
+# ══════════════════════════════════════════════════════════════════
+#  옵션 탭 레이아웃
+# ══════════════════════════════════════════════════════════════════
+
+class TestOptionsTabLayout(unittest.TestCase):
+    def setUp(self):
+        from styles import load_theme
+        from ui.main_window import MainWindow
+        load_theme(_app, "light")
+        self.addCleanup(_app.setStyleSheet, "")
+        self.config = copy.deepcopy(DEFAULT_CONFIG)
+        self.win = MainWindow(self.config)
+        self.tab = self.win.tab_options
+        self.fields = [
+            self.tab.edit_toggle, self.tab.edit_bright_up, self.tab.edit_bright_down,
+            self.tab.edit_audio_cycle, self.tab.edit_compact_view,
+        ]
+
+    def tearDown(self):
+        self.win.tray.cleanup()
+        self.win.tray.hide()
+        self.win.close()
+
+    def test_hotkey_rows_do_not_overlap_in_smallest_window(self):
+        self.win.tray.hotkey_errors = [f"f{n}: macOS에서 쓸 수 없는 키" for n in range(20, 25)]
+        self.win.resize(self.win.minimumSize())
+        self.win.tabs.setCurrentWidget(self.tab)
+        self.win.show()
+        _app.processEvents()
+        self.assertTrue(self.tab.lbl_hotkey_errors.isVisible())
+        for upper, lower in zip(self.fields, self.fields[1:]):
+            self.assertLess(upper.geometry().bottom(), lower.geometry().top())
+
+    def test_wheel_over_theme_combo_keeps_theme(self):
+        from PySide6.QtCore import QPoint, QPointF, Qt
+        from PySide6.QtGui import QWheelEvent
+        combo = self.tab.combo_theme
+        pos = QPointF(combo.rect().center())
+        event = QWheelEvent(
+            pos, QPointF(combo.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, -120),
+            Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+            Qt.ScrollPhase.NoScrollPhase, False)
+        _app.sendEvent(combo, event)
+        self.assertEqual(combo.currentData(), "light")
+
+    def test_reset_restores_default_hotkeys(self):
+        for field in self.fields:
+            field.setText("f13")
+        self.tab._reset_hotkeys()
+        defaults = DEFAULT_CONFIG["options"]
+        self.assertEqual([f.text() for f in self.fields], [
+            defaults["hotkey_toggle"], defaults["hotkey_bright_up"],
+            defaults["hotkey_bright_down"], defaults["hotkey_audio_cycle"],
+            defaults["hotkey_compact_view"],
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()

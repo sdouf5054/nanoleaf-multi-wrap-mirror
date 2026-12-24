@@ -202,7 +202,7 @@ class SystemTray(QSystemTrayIcon):
         hk_up = opts.get("hotkey_bright_up", "ctrl+shift+up")
         hk_down = opts.get("hotkey_bright_down", "ctrl+shift+down")
         hk_audio_cycle = opts.get("hotkey_audio_cycle", "ctrl+shift+a")
-        hk_compact = opts.get("hotkey_compact_view", "ctrl+shift+c")
+        hk_compact = opts.get("hotkey_compact_view", "ctrl+shift+s")
 
         def _safe_add(hotkey_str, callback):
             if not hotkey_str.strip():
