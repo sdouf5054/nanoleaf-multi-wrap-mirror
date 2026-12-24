@@ -1,4 +1,4 @@
-"""LED 매핑 — 둘레 좌표, 밴드 매핑, 구역 매핑, LED 순서
+"""LED 매핑 — 둘레 좌표, 밴드 매핑, 구역 매핑
 
 engine_utils.py에서 분리. 순수 numpy + core.layout 의존.
 
@@ -8,7 +8,6 @@ engine_utils.py에서 분리. 순수 numpy + core.layout 의존.
   _compute_led_clockwise_t      — LED 시계방향 둘레 좌표
   _compute_led_band_mapping     — LED별 밴드 인덱스
   compute_led_normalized_y      — Wave 전파 위치
-  _build_led_order_from_segments — 세그먼트 순서 → LED 물리 순서
   _build_led_zone_map_by_side   — LED → 화면 구역 매핑
   per_led_to_zone_colors        — per-LED → 구역별 평균
   compute_side_t_ranges         — 면별 clockwise_t 범위
@@ -175,27 +174,8 @@ def _compute_led_band_mapping(perimeter_t, n_bands, zone_weights):
 
 
 # ══════════════════════════════════════════════════════════════════
-#  LED 순서 + 구역 매핑
+#  구역 매핑
 # ══════════════════════════════════════════════════════════════════
-
-def _build_led_order_from_segments(segments, led_count):
-    """세그먼트 순서대로 LED 인덱스의 물리적 순서를 반환."""
-    order = []
-    for seg in segments:
-        start, end = seg["start"], seg["end"]
-        if start > end:
-            indices = list(range(start, end, -1))
-        elif start < end:
-            indices = list(range(start, end))
-        else:
-            continue
-        for idx in indices:
-            if idx not in order and 0 <= idx < led_count:
-                order.append(idx)
-    for i in range(led_count):
-        if i not in order:
-            order.append(i)
-    return order
 
 
 def _build_led_zone_map_by_side(config, n_zones):

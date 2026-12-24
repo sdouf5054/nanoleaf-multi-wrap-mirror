@@ -414,14 +414,6 @@ class TestEngineUtils(unittest.TestCase):
         np.testing.assert_array_almost_equal(result[0], [255, 0, 0])
         np.testing.assert_array_almost_equal(result[1], [0, 255, 0])
 
-    def test_build_led_order_from_segments(self):
-        from core.engine_utils import _build_led_order_from_segments
-        segments = [{"start": 5, "end": 3}, {"start": 3, "end": 0}]
-        order = _build_led_order_from_segments(segments, 6)
-        self.assertEqual(len(order), 6)
-        # 모든 인덱스가 포함되어야 함
-        self.assertEqual(set(order), {0, 1, 2, 3, 4, 5})
-
 
 # ══════════════════════════════════════════════════════════════════
 #  ADR-014: 벡터화된 렌더링

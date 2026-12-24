@@ -48,7 +48,6 @@ Windows에서 winrt 패키지가 없으면 HAS_MEDIA_SESSION = False로 설정�
 import io
 import asyncio
 import threading
-import time
 import numpy as np
 from typing import Optional
 

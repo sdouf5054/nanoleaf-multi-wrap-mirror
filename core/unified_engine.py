@@ -36,10 +36,8 @@ import numpy as np
 
 from core.base_engine import BaseEngine
 from core.color_correction import ColorCorrection
-from core.color import ColorPipeline
 from core.audio_engine import AudioEngine as AudioCapture, _build_log_bands
 from core.constants import HW_ERRORS
-from core.platform import get_primary_resolution
 from core.engine_utils import (
     N_ZONES_PER_LED,
     SCREEN_UPDATE_INTERVAL,
@@ -48,15 +46,14 @@ from core.engine_utils import (
     COLOR_EFFECT_FLOWING,      # ★MIRROR-FLOWING
     _compute_led_perimeter_t, _compute_led_band_mapping,
     _compute_led_clockwise_t,
-    _build_led_order_from_segments, _build_led_zone_map_by_side,
+    _build_led_zone_map_by_side,
     per_led_to_zone_colors, compute_side_t_ranges,
     build_base_color_array, build_base_color_array_animated,
     vectorized_render_pulse, vectorized_render_spectrum,
     vectorized_render_wave, vectorized_render_dynamic,
     leds_to_grb, compute_led_normalized_y,
-    WavePulse, wave_tick_pulses,
-    DynamicRipple, dynamic_tick_ripples,
-    AUDIO_PULSE, AUDIO_SPECTRUM, AUDIO_BASS_DETAIL,
+    wave_tick_pulses, dynamic_tick_ripples,
+    AUDIO_SPECTRUM, AUDIO_BASS_DETAIL,
     AUDIO_WAVE, AUDIO_DYNAMIC, AUDIO_FLOWING,
     apply_mirror_gradient_modulation,
     _has_mirror_gradient_effect,
@@ -96,9 +93,6 @@ MEDIA_AUDIO_IDLE_THRESHOLD = 0.02
 MEDIA_AUDIO_IDLE_COUNT = 25
 MEDIA_AUDIO_RESUME_THRESHOLD = 0.05
 MEDIA_AUDIO_RESUME_COUNT = 32
-
-# ── ★MIRROR-FLOWING: 미러링 flowing 화면 색 갱신 주기 (프레임 수) ──
-_MIRROR_FLOW_SCREEN_UPDATE_INTERVAL = 3
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -147,7 +141,6 @@ class UnifiedEngine(BaseEngine):
 
         # ── 밴드 매핑 ──
         self._led_band_indices = None
-        self._led_order = []
 
         # ── 오디오 스무딩 상태 ──
         self._smooth_bass = 0.0
@@ -512,9 +505,6 @@ class UnifiedEngine(BaseEngine):
         self._led_norm_y = compute_led_normalized_y(self.config)
         self._dyn_clockwise_t = self._clockwise_t
         self._dyn_side_t_ranges = compute_side_t_ranges(self.config)
-
-        segments = self.config.get("layout", {}).get("segments", [])
-        self._led_order = _build_led_order_from_segments(segments, self._led_count)
 
         self._cc = ColorCorrection(self.config.get("color", {}))
 

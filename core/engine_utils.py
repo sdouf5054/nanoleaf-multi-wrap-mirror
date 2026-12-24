@@ -9,7 +9,7 @@
   core.hsv_utils      — HSV↔RGB 변환 (1단계에서 분리)
 
 이 파일의 역할:
-  1. 공용 상수 정의 (모드 이름, 기본값 등)
+  1. 공용 상수 정의 (오디오 모드 이름 등)
   2. leds_to_grb() — GRB 바이트 변환
   3. 분리된 모듈의 모든 공개 이름을 re-export
      → 기존 `from core.engine_utils import X` 가 그대로 동작
@@ -23,10 +23,6 @@ import numpy as np
 #  공용 상수
 # ══════════════════════════════════════════════════════════════════
 
-MODE_MIRROR = "mirror"
-MODE_AUDIO = "audio"
-MODE_HYBRID = "hybrid"
-
 AUDIO_PULSE = "pulse"
 AUDIO_SPECTRUM = "spectrum"
 AUDIO_BASS_DETAIL = "bass_detail"
@@ -34,19 +30,9 @@ AUDIO_WAVE = "wave"
 AUDIO_DYNAMIC = "dynamic"
 AUDIO_FLOWING = "flowing"
 
-COLOR_SOURCE_SOLID = "solid"
-COLOR_SOURCE_SCREEN = "screen"
-
 N_ZONES_PER_LED = -1
 
 SCREEN_UPDATE_INTERVAL = 3
-
-_STALE_RECREATE_COOLDOWN = 3.0
-_STALE_LED_OFF_THRESHOLD = 10.0
-
-DEFAULT_FPS = 60
-MIN_BRIGHTNESS = 0.02
-DEFAULT_ZONE_WEIGHTS = (33, 33, 34)
 
 BASS_DETAIL_FREQ_MIN = 20
 BASS_DETAIL_FREQ_MAX = 500
@@ -85,7 +71,6 @@ from core.led_mapping import (  # noqa: E402, F401
     _compute_led_clockwise_t,
     _compute_led_band_mapping,
     compute_led_normalized_y,
-    _build_led_order_from_segments,
     _build_led_zone_map_by_side,
     per_led_to_zone_colors,
     compute_side_t_ranges,

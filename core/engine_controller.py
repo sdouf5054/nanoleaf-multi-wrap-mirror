@@ -1,27 +1,16 @@
 """EngineController — UI↔엔진 중재자 (Phase 7: UnifiedEngine 통합)
 
 [Phase 7 변경]
-- _ENGINE_CLASSES: 모든 모드 → UnifiedEngine으로 단일화
+- 모든 모드 → UnifiedEngine으로 단일화
 - set_params(EngineParams) 직접 전달 유지
 - MirrorParams/AudioParams 호환 shim 제거
 - start_engine: initial_params (EngineParams) 전용
 """
 
-import copy
-from PySide6.QtCore import QObject, Signal, QTimer
+from PySide6.QtCore import QObject, Signal
 
 from core.engine_params import EngineParams
 from core.unified_engine import UnifiedEngine
-from core.engine_utils import MODE_MIRROR, MODE_AUDIO, MODE_HYBRID
-
-# Phase 7: 모든 모드가 UnifiedEngine으로 처리됨
-# 기존 mode 문자열 호환을 위해 매핑은 유지하되 모두 같은 클래스
-_ENGINE_CLASSES = {
-    "unified": UnifiedEngine,
-    MODE_MIRROR: UnifiedEngine,
-    MODE_AUDIO: UnifiedEngine,
-    MODE_HYBRID: UnifiedEngine,
-}
 
 
 class EngineController(QObject):
@@ -64,15 +53,12 @@ class EngineController(QObject):
     def set_audio_device_index(self, index):
         self._audio_device_index = index
 
-    def start_engine(self, mode=None, initial_params=None,
-                     initial_mirror_params=None, initial_audio_params=None):
+    def start_engine(self, mode=None, initial_params=None):
         """엔진 시작.
 
         Args:
             mode: 엔진 모드 문자열 (Phase 7에서는 무시됨, 항상 UnifiedEngine)
             initial_params: EngineParams (Phase 5+)
-            initial_mirror_params: 호환 유지 (무시)
-            initial_audio_params: 호환 유지 (무시)
         """
         self.stop_engine_sync()
 
@@ -112,11 +98,6 @@ class EngineController(QObject):
             old.stop_engine()
             old.wait(3000)
         self.running_changed.emit(False)
-
-    def switch_mode(self, new_mode):
-        self._current_mode = new_mode
-        if self.is_running:
-            self.start_engine(new_mode)
 
     def toggle_pause(self):
         if self._engine and self._engine.isRunning():

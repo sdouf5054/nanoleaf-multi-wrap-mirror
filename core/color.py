@@ -11,12 +11,6 @@ import cv2
 from core.color_correction import ColorCorrection
 
 
-def downsample_frame(frame, grid_rows, grid_cols):
-    """프레임을 grid 크기로 다운샘플 → (cells, 3) float32"""
-    small = cv2.resize(frame, (grid_cols, grid_rows), interpolation=cv2.INTER_LINEAR)
-    return small.reshape(-1, 3).astype(np.float32)
-
-
 class ColorPipeline:
     """프레임별 색상 연산 파이프라인 — 설정값 캐싱 + LUT 기반.
 
@@ -57,14 +51,6 @@ class ColorPipeline:
 
         self.green_red_bleed = color_cfg.get("green_red_bleed", 0.0)
 
-    def rebuild_lut(self, color_cfg=None, brightness=None):
-        """색상 파라미터 또는 밝기 변경 시 LUT 재빌드."""
-        if brightness is not None:
-            self.brightness = brightness
-        if color_cfg is not None:
-            self.green_red_bleed = color_cfg["green_red_bleed"]
-            self._build_lut(color_cfg, self.brightness)
-
     def update_brightness(self, brightness):
         """밝기만 변경 — LUT의 WB·밝기 스칼라만 재계산."""
         if self.brightness == brightness:
@@ -75,10 +61,6 @@ class ColorPipeline:
         self._wb_bright_g *= ratio
         self._lut_b_full = np.clip(self._lut_b_full * ratio, 0, 255)
         self.brightness = brightness
-
-    def update_smoothing(self, factor, enabled=True):
-        self.smoothing = factor
-        self.smoothing_enabled = enabled
 
     def process(self, frame, prev_colors=None):
         """프레임 → GRB bytes + RGB float."""

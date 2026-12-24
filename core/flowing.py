@@ -43,7 +43,6 @@ FLOW_BRIGHTNESS_MIN = 0.9      # 면적 작은 색
 FLOW_BRIGHTNESS_MAX = 1.2      # 면적 큰 색
 
 # 음악 반응
-FLOW_BASS_BRIGHT_MIN = 0.7     # bass=0일 때 밝기 배수
 FLOW_BASS_BRIGHT_RANGE = 0.6   # bass=1일 때 추가 밝기
 FLOW_MID_DRIFT_BOOST = 0.5     # mid가 hsv_drift 진폭에 미치는 배수
 FLOW_BASS_SPEED_BOOST = 0.02   # bass가 초당 phase에 추가하는 양

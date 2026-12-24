@@ -6,9 +6,8 @@
 3. boost_per_led_vivid: J Dilla 시뮬레이션 (노란 텍스트 + 갈색 배경)  
 4. boost_per_led_vivid: 전체 저채도 (보강 없음)
 5. boost_per_led_vivid: 전체 고채도 (대부분 보강)
-6. boost_per_led_vivid_fast: 벡터화 버전이 동일 결과
-7. 성능: 75 LED × 2048 grid < 1ms
-8. 블렌딩 강도별 결과 확인
+6. 성능: 75 LED × 2048 grid < 1ms
+7. 블렌딩 강도별 결과 확인
 """
 
 import sys
@@ -20,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.vivid_extract import (
     build_led_region_masks,
     boost_per_led_vivid,
-    boost_per_led_vivid_fast,
     _amplify_single,
 )
 
@@ -265,35 +263,6 @@ def test_all_high_sat():
     print(f"  ✓ test_all_high_sat ({n_boosted}/{len(per_led)} LED boosted)")
 
 
-def test_fast_matches_normal():
-    """벡터화 버전이 일반 버전과 비슷한 결과."""
-    grid_flat, weight_matrix = _make_808s_grid_and_weights()
-    region_masks = build_led_region_masks(weight_matrix)
-
-    per_led = (weight_matrix @ grid_flat).copy()
-
-    # 일반 버전
-    result_normal = per_led.copy()
-    boost_per_led_vivid(grid_flat, weight_matrix, result_normal,
-                        region_masks=region_masks, blend=0.5, ambient_blend=0.0)
-
-    # 벡터화 버전
-    result_fast, _ = boost_per_led_vivid_fast(grid_flat, weight_matrix, per_led.copy(),
-                                              region_masks=region_masks, blend=0.5)
-
-    # 완전히 동일하진 않지만 (amplify 순서 차이) 비슷해야 함
-    diff = np.abs(result_normal - result_fast).max()
-    print(f"  normal vs fast max diff: {diff:.1f}")
-
-    # 채도 분포가 비슷한지 확인
-    sats_normal = np.array([_saturation_of(c) for c in result_normal])
-    sats_fast = np.array([_saturation_of(c) for c in result_fast])
-    sat_diff = abs(sats_normal.mean() - sats_fast.mean())
-    assert sat_diff < 0.1, f"채도 평균 차이가 너무 큼: {sat_diff:.3f}"
-
-    print("  ✓ test_fast_matches_normal")
-
-
 def test_blend_levels():
     """블렌딩 강도별 결과 확인."""
     grid_flat, weight_matrix = _make_808s_grid_and_weights()
@@ -334,7 +303,6 @@ def test_performance():
         boost_per_led_vivid(grid_flat, weight_matrix, led_copy,
                             region_masks=region_masks, blend=0.4)
 
-    # 일반 버전 측정
     n_runs = 50
     t0 = time.perf_counter()
     for _ in range(n_runs):
@@ -343,20 +311,6 @@ def test_performance():
                             region_masks=region_masks, blend=0.4)
     elapsed_normal = (time.perf_counter() - t0) / n_runs * 1000
     print(f"  boost_per_led_vivid:      {elapsed_normal:.3f}ms")
-
-    # 벡터화 버전 측정
-    for _ in range(5):
-        led_copy = per_led.copy()
-        boost_per_led_vivid_fast(grid_flat, weight_matrix, led_copy,
-                                 region_masks=region_masks, blend=0.4)
-
-    t0 = time.perf_counter()
-    for _ in range(n_runs):
-        led_copy = per_led.copy()
-        boost_per_led_vivid_fast(grid_flat, weight_matrix, led_copy,
-                                 region_masks=region_masks, blend=0.4)
-    elapsed_fast = (time.perf_counter() - t0) / n_runs * 1000
-    print(f"  boost_per_led_vivid_fast: {elapsed_fast:.3f}ms")
 
     # region_masks 빌드 시간
     t0 = time.perf_counter()
@@ -419,7 +373,6 @@ if __name__ == "__main__":
     test_jdilla_boost()
     test_all_low_sat()
     test_all_high_sat()
-    test_fast_matches_normal()
     test_blend_levels()
     test_performance()
 

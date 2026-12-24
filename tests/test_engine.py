@@ -48,16 +48,15 @@ class TestEngineParams(unittest.TestCase):
         self.assertTrue(ep.rainbow)
         self.assertEqual(ep.zone_weights, (33, 33, 34))
 
-    def test_color_source(self):
+    def test_use_media_frame(self):
         from core.engine_params import EngineParams
-        for display, media, source in (
-            (False, False, "solid"), (False, True, "solid"),
-            (True, False, "screen"), (True, True, "media"),
+        for display, media, expected in (
+            (False, False, False), (False, True, False),
+            (True, False, False), (True, True, True),
         ):
             with self.subTest(display=display, media=media):
                 ep = EngineParams(display_enabled=display, media_color_enabled=media)
-                self.assertEqual(ep.color_source, source)
-                self.assertEqual(ep.use_media_frame, source == "media")
+                self.assertEqual(ep.use_media_frame, expected)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -233,13 +232,6 @@ class TestEngineController(unittest.TestCase):
         ctrl = EngineController(DEFAULT_CONFIG)
         ctrl.cleanup()
         self.assertIsNone(ctrl._engine)
-
-    def test_switch_mode_updates_current_mode(self):
-        from core.engine_controller import EngineController
-        from core.config import DEFAULT_CONFIG
-        ctrl = EngineController(DEFAULT_CONFIG)
-        ctrl.switch_mode("audio")
-        self.assertEqual(ctrl.current_mode, "audio")
 
     def test_param_passthrough_without_engine(self):
         """엔진 없을 때 파라미터 전달은 에러 없이 무시."""

@@ -185,26 +185,6 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
     return zone_colors
 
 
-def quantize_to_dominant(per_led_colors, n_colors=3,
-                         black_threshold=BLACK_THRESHOLD_DEFAULT,
-                         prev_centroids=None):
-    """per-LED 색상을 dominant colors로 양자화."""
-    per_led_colors = np.asarray(per_led_colors, dtype=np.float32)
-    colors, ratios = extract_dominant_colors(
-        per_led_colors, n_colors=n_colors,
-        black_threshold=black_threshold,
-        prev_centroids=prev_centroids,
-    )
-
-    distances = np.array([
-        np.sum((per_led_colors - c) ** 2, axis=1) for c in colors
-    ])
-    nearest = distances.argmin(axis=0)
-    quantized = colors[nearest]
-
-    return quantized, colors, ratios
-
-
 # ══════════════════════════════════════════════════════════════════
 #  내부 함수
 # ══════════════════════════════════════════════════════════════════

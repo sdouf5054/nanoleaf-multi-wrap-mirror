@@ -3,7 +3,7 @@
 [Phase 7 변경]
 - MirrorParams / AudioParams 완전 제거
 - EngineParams만 유지
-- 호환 속성(brightness, smoothing_enabled, color_source, n_zones) 유지
+- 호환 속성(brightness, smoothing_enabled, n_zones) 유지
   — UnifiedEngine 내부에서 직접 참조하는 편의 속성
 
 [미디어 연동 추가]
@@ -111,18 +111,6 @@ class EngineParams:
     def smoothing_enabled(self) -> bool:
         """smoothing_factor > 0이면 활성."""
         return self.smoothing_factor > 0.0
-
-    @property
-    def color_source(self) -> str:
-        """디스플레이 소스 결정.
-
-        display_enabled=True + media_color_enabled=True → "media"
-        display_enabled=True → "screen"
-        display_enabled=False → "solid"
-        """
-        if self.display_enabled:
-            return "media" if self.media_color_enabled else "screen"
-        return "solid"
 
     @property
     def n_zones(self) -> int:

@@ -28,14 +28,10 @@ from PySide6.QtCore import QThread, Signal
 from core.device import NanoleafDevice
 from core.layout import get_led_positions, build_weight_matrix
 from core.color import ColorPipeline
-from core.color_correction import ColorCorrection
 from core.config import get_log_dir
 from core.constants import HW_ERRORS, HW_CONNECT_ERRORS
 from core.engine_params import EngineParams, LayoutParams
-from core.engine_utils import (
-    N_ZONES_PER_LED,
-    _build_led_zone_map_by_side,
-)
+from core.engine_utils import N_ZONES_PER_LED
 from core.platform import (
     AUTO_MONITOR, IS_MACOS,
     count_target_monitors, get_monitor_resolution, resolve_target_monitor,

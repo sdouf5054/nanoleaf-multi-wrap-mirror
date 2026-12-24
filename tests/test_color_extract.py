@@ -16,7 +16,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.color_extract import (
     extract_dominant_colors,
     extract_zone_dominant,
-    quantize_to_dominant,
     _filter_black_pixels,
     _match_to_previous,
     _saturation_of,
