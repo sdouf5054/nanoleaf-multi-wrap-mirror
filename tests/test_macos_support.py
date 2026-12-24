@@ -19,6 +19,7 @@ from unittest import mock
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
+from PySide6.QtCore import Qt
 
 from core.config import DEFAULT_CONFIG
 
@@ -700,6 +701,23 @@ class TestSingleInstance(unittest.TestCase):
 
 
 @unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestReopen(unittest.TestCase):
+    def test_apple_event_reaches_the_callback(self):
+        from Foundation import NSAppleEventDescriptor, NSAppleEventManager
+        from core import app_macos
+        reopened = mock.Mock()
+        app_macos.on_reopen(reopened)
+        self.addCleanup(
+            NSAppleEventManager.sharedAppleEventManager().removeEventHandlerForEventClass_andEventID_,
+            app_macos._CORE_EVENT_CLASS, app_macos._REOPEN_APPLICATION)
+        event = NSAppleEventDescriptor.appleEventWithEventClass_eventID_targetDescriptor_returnID_transactionID_(
+            app_macos._CORE_EVENT_CLASS, app_macos._REOPEN_APPLICATION,
+            NSAppleEventDescriptor.currentProcessDescriptor(), -1, 0)
+        event.sendEventWithOptions_timeout_error_(0x03, 2, None)      # wait for the reply
+        reopened.assert_called_once_with()
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
 class TestWindowSession(unittest.TestCase):
     def setUp(self):
         from PySide6.QtWidgets import QApplication
@@ -768,6 +786,35 @@ class TestWindowSession(unittest.TestCase):
             options._save()
         self.assertEqual(tray.hotkey_errors, [])
         self.assertTrue(tray._hotkey_handles)
+
+    def test_dock_icon_follows_the_window(self):
+        from PySide6.QtGui import QHideEvent, QShowEvent
+        with mock.patch("ui.main_window.set_dock_icon") as dock:
+            self.win.showEvent(QShowEvent())
+            self.win.hideEvent(QHideEvent())
+        self.assertEqual(dock.call_args_list, [mock.call(True), mock.call(False)])
+
+    def test_quit_request_closes_the_window_instead_of_hiding_it(self):
+        from PySide6.QtGui import QCloseEvent
+        with mock.patch("ui.main_window.QSystemTrayIcon.isSystemTrayAvailable", return_value=True):
+            event = QCloseEvent()
+            self.win.closeEvent(event)
+            self.assertFalse(event.isAccepted())
+            self.win.allow_close()
+            event = QCloseEvent()
+            self.win.closeEvent(event)
+            self.assertTrue(event.isAccepted())
+
+    def test_compact_window_does_not_block_quitting(self):
+        from PySide6.QtGui import QCloseEvent
+        event, closed = QCloseEvent(), mock.Mock()
+        self.win.compact_window.close_requested.connect(closed)
+        self.win.compact_window.closeEvent(event)
+        self.assertTrue(event.isAccepted())
+        closed.assert_called_once()
+
+    def test_new_window_keeps_a_size_set_before_showing(self):
+        self.assertFalse(self.win.testAttribute(Qt.WidgetAttribute.WA_WState_Created))
 
     def test_unusable_hotkey_is_shown_in_options(self):
         self.win.config["options"]["hotkey_toggle"] = "f21"

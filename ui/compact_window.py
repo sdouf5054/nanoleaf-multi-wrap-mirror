@@ -651,6 +651,5 @@ class CompactWindow(QWidget):
         parent.addWidget(sep)
 
     def closeEvent(self, event):
-        event.ignore()
         self.hide()
         self.close_requested.emit()

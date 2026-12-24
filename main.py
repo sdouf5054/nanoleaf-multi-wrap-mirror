@@ -50,7 +50,7 @@ except Exception:
     pass
 
 # === 5) PySide6 High DPI (ADR-029: 빌트인 스케일링 사용) ===
-from PySide6.QtCore import Qt, qInstallMessageHandler, QtMsgType
+from PySide6.QtCore import QEvent, Qt, QTimer, Signal, qInstallMessageHandler, QtMsgType
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QIcon
 
@@ -83,6 +83,16 @@ from ui.main_window import MainWindow
 from styles import load_theme                          # ★ QSS 테마 로더
 
 
+class Application(QApplication):
+    quitting = Signal()
+
+    def event(self, event):
+        # Cmd+Q and logout are cancelled if a window refuses to close, as MainWindow does to stay in the tray
+        if sys.platform == "darwin" and event.type() == QEvent.Type.Quit:
+            self.quitting.emit()
+        return super().event(event)
+
+
 def main():
     # === 0) ADR-028: 단일 인스턴스 — Named Mutex ===
     try:
@@ -107,7 +117,7 @@ def main():
     except Exception:
         pass
 
-    app = QApplication(sys.argv)
+    app = Application(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     app.setStyle("Fusion")
 
@@ -124,6 +134,9 @@ def main():
         instance = SingleInstance()
         if not instance.acquire():
             sys.exit(0)
+    if sys.platform == "darwin" and start_to_tray:
+        from core.app_macos import set_dock_icon
+        set_dock_icon(False)
 
     # === 7) 아이콘 ===
     if getattr(sys, 'frozen', False):
@@ -147,8 +160,13 @@ def main():
 
     # ★ start_to_tray 플래그를 MainWindow에 전달
     window = MainWindow(config, start_hidden=start_to_tray)
+    app.quitting.connect(window.allow_close)
     if instance is not None:
         instance.show_requested.connect(window._show_window)
+    if sys.platform == "darwin":
+        from core.app_macos import on_reopen
+        # AppKit installs its own handler when the event loop starts
+        QTimer.singleShot(0, lambda: on_reopen(window._show_window))
 
     # === 9) 윈도우 크기 + 화면 중앙 배치 ===
     window.resize(740, 840)
@@ -168,7 +186,6 @@ def main():
         #   이벤트 루프 첫 틱(singleShot(0))에서 강제로 숨김.
         #   추가로 Win32 API로 직접 SW_HIDE를 보내서 확실하게 처리.
         window.hide()
-        from PySide6.QtCore import QTimer
         def _ensure_hidden():
             window.hide()
             # Win32 API 직접 호출로 확실하게 숨김
@@ -192,7 +209,6 @@ def main():
         # startup 모드에서는 OS 부팅 직후이므로 USB 디바이스 등이
         # 아직 준비되지 않았을 수 있어 더 긴 지연을 줌.
         delay = 3000 if start_to_tray else 1000
-        from PySide6.QtCore import QTimer
         QTimer.singleShot(delay, lambda: window.start_engine())
 
     sys.exit(app.exec())

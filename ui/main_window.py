@@ -62,6 +62,9 @@ from ui.tab_options import OptionsTab
 from ui.compact_window import CompactWindow
 from ui.compact_bridge import CompactBridge
 
+if IS_MACOS:
+    from core.app_macos import set_dock_icon
+
 # Windows 메시지 상수
 WM_WTSSESSION_CHANGE = 0x02B1
 WM_DISPLAYCHANGE = 0x007E
@@ -195,8 +198,9 @@ class MainWindow(QMainWindow):
         self._session_filter = SessionEventFilter(self._on_session_event)
         QApplication.instance().installNativeEventFilter(self._session_filter)
         try:
+            wtsapi32 = ctypes.windll.wtsapi32      # not on macOS, where an early winId() undoes later resizes
             hwnd = int(self.winId())
-            ctypes.windll.wtsapi32.WTSRegisterSessionNotification(hwnd, 0)
+            wtsapi32.WTSRegisterSessionNotification(hwnd, 0)
             if self._start_hidden:
                 ctypes.windll.user32.ShowWindow(hwnd, 0)
         except Exception:
@@ -649,8 +653,21 @@ class MainWindow(QMainWindow):
         self.activateWindow()
         self.raise_()
 
-    def _quit(self):
+    def showEvent(self, event):
+        super().showEvent(event)
+        if IS_MACOS and not event.spontaneous():
+            set_dock_icon(True)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if IS_MACOS and not event.spontaneous():      # minimizing is spontaneous
+            set_dock_icon(False)
+
+    def allow_close(self):
         self._force_quit = True
+
+    def _quit(self):
+        self.allow_close()
         self.close()
 
     def closeEvent(self, event):
