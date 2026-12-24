@@ -349,8 +349,8 @@ class CompactBridge(QObject):
         if provider is None:
             return
 
-        decision = getattr(engine, '_media_detect_decision', "media")
-        state = getattr(engine, '_media_detect_state', "idle")
+        decision = engine.media_detector.decision
+        state = engine.media_detector.state
         override = self._tab.section_mirror.combo_media_source.currentData()
 
         if override == "auto":
@@ -451,7 +451,7 @@ class CompactBridge(QObject):
 
     def _get_current_media_decision(self):
         if self._engine_ctrl and self._engine_ctrl.engine:
-            return getattr(self._engine_ctrl.engine, '_media_detect_decision', "media")
+            return self._engine_ctrl.engine.media_detector.decision
         return "media"
 
     def on_compact_shown(self):

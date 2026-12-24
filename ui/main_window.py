@@ -442,7 +442,7 @@ class MainWindow(QMainWindow):
         # ★ 직전 미디어 판별값 복원
         last = getattr(self.tab_control, '_last_media_confirmed', None)
         if last and self.engine_ctrl.engine:
-            self.engine_ctrl.engine._media_detect_last_confirmed = last
+            self.engine_ctrl.engine.media_detector.last_confirmed = last
 
     def stop_engine(self):
         self.engine_ctrl.stop_engine()
@@ -480,7 +480,7 @@ class MainWindow(QMainWindow):
         # ★ 직전 미디어 판별값 복원
         last = getattr(self.tab_control, '_last_media_confirmed', None)
         if last and self.engine_ctrl.engine:
-            self.engine_ctrl.engine._media_detect_last_confirmed = last
+            self.engine_ctrl.engine.media_detector.last_confirmed = last
 
         # ★ 컴팩트 동기화
         if hasattr(self, '_compact_bridge'):

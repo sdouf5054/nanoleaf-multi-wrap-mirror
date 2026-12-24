@@ -210,6 +210,38 @@ class TestMainWindowEngineControl(unittest.TestCase):
     def test_engine_controller_initial_state(self):
         self.assertFalse(self.win.engine_ctrl.is_running)
 
+    def test_media_detection_is_shown_restarted_and_carried_over(self):
+        from core.unified_engine import UnifiedEngine
+        tab, bridge = self.win.tab_control, self.win._compact_bridge
+        engine = UnifiedEngine(self.config)
+        engine._media_provider = mock.MagicMock()
+        engine._media_provider.get_thumbnail.return_value = None
+        engine._media_provider.get_media_info.return_value = {"title": "a", "artist": "x"}
+        engine.media_detector.decision = engine.media_detector.last_confirmed = "mirror"
+        engine.media_detector.state = "audio_idle"
+        self.win.engine_ctrl._engine = engine
+        tab._display_on = tab._media_on = tab._is_running = True
+
+        with mock.patch.object(tab.section_mirror, "update_current_source") as shown:
+            tab._update_media_thumbnail()
+            shown.assert_called_once_with("mirror", "audio_idle")
+        self.assertEqual(bridge._get_current_media_decision(), "mirror")
+        with mock.patch.object(bridge._compact, "isVisible", return_value=True):
+            bridge._update_media_card()
+
+        tab._on_refresh_thumbnail_requested()
+        self.assertEqual((engine.media_detector.state, engine.media_detector.decision),
+                         ("phase1", "media"))
+
+        def start_new_engine(**_kwargs):
+            self.win.engine_ctrl._engine = UnifiedEngine(self.config)
+
+        with mock.patch.object(self.win.engine_ctrl, "start_engine", start_new_engine):
+            tab._on_audio_toggled(True)
+        self.assertIsNot(self.win.engine_ctrl.engine, engine)
+        self.assertEqual(self.win.engine_ctrl.engine.media_detector.last_confirmed, "mirror")
+        self.win.engine_ctrl._engine = None  # its signals were never connected
+
 
 # ══════════════════════════════════════════════════════════════════
 #  옵션 탭 레이아웃

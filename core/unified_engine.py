@@ -15,8 +15,8 @@ display_enabled / audio_enabled 플래그로 모든 모드를 통합.
   - 구역 수, 추출 방식, 스무딩, 색상 효과가 전부 그대로 작동
   - 하이브리드(D+A ON)에서도 동일: flowing 포함 모든 오디오 모드 적용
 
-[미디어 소스 자동판별 v6 — 2-phase + audio idle]
-  (생략 — 기존과 동일)
+[미디어 소스 자동판별]
+  core/media_detect.py의 MediaSourceDetector가 앨범아트/화면 중 하나를 선택
 
 [★ Mirror Flowing 추가]
   D=ON, A=OFF, color_effect="flowing" 일 때:
@@ -69,6 +69,7 @@ from core.flowing import FlowPalette, render_flowing
 
 # ★ 미디어 연동 import (v2: 프레임 제공 방식)
 from core.media_session import MediaFrameProvider, HAS_MEDIA_SESSION
+from core.media_detect import MediaSourceDetector
 
 # ★ dxcam fallback용 cv2 import
 import cv2
@@ -77,22 +78,6 @@ import cv2
 _STALE_THRESHOLD = 3.0
 _STALE_RECREATE_COOLDOWN = 3.0
 _STALE_LED_OFF_THRESHOLD = 10.0
-
-# ── ★ 미디어 소스 자동판별 상수 (v6: 2-phase + audio idle) ──
-MEDIA_DETECT_INTERVAL = 0.1
-
-MEDIA_DETECT_DURATION = 3.0
-MEDIA_DETECT_PHASE1_MSE_THRESHOLD = 8.0
-MEDIA_DETECT_PHASE1_DYNAMIC_COUNT = 8
-
-MEDIA_DETECT_PHASE2_MSE_THRESHOLD = 50.0
-MEDIA_DETECT_PHASE2_DYNAMIC_COUNT = 20
-MEDIA_DETECT_PHASE2_STATIC_COUNT  = 25
-
-MEDIA_AUDIO_IDLE_THRESHOLD = 0.02
-MEDIA_AUDIO_IDLE_COUNT = 25
-MEDIA_AUDIO_RESUME_THRESHOLD = 0.05
-MEDIA_AUDIO_RESUME_COUNT = 32
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -212,19 +197,7 @@ class UnifiedEngine(BaseEngine):
         self._media_provider: Optional[MediaFrameProvider] = None
         self._prev_media_enabled: bool = False
 
-        # ── ★ 미디어 소스 자동판별 상태 (v6) ──
-        self._media_detect_state = "idle"
-        self._media_detect_decision = "media"
-        self._media_detect_start_time = 0.0
-        self._media_detect_last_check = 0.0
-        self._media_detect_phase1_dynamic_hits = 0
-        self._media_detect_phase2_dynamic_hits = 0
-        self._media_detect_phase2_static_hits  = 0
-        self._media_detect_audio_idle_hits = 0
-        self._media_detect_audio_resume_hits = 0
-        self._media_detect_prev_frame: Optional[np.ndarray] = None
-        self._media_detect_last_hash = 0
-        self._media_detect_last_confirmed = None
+        self.media_detector = MediaSourceDetector(self._media_debug)
         self._prev_media_toggle_count = 0
 
     # ══════════════════════════════════════════════════════════════
@@ -266,30 +239,24 @@ class UnifiedEngine(BaseEngine):
     #  ★ 캡처 소스 선택 (v6)
     # ══════════════════════════════════════════════════════════════
 
+    def _grab_screen(self):
+        if self._capture is None:
+            return None
+        return self._downsample_if_needed(self._capture.grab())
+
     def _grab_frame(self, ep):
         if ep.use_media_frame and self._media_provider is not None:
             media_frame = self._media_provider.get_frame()
-
             if media_frame is not None:
-                override = ep.media_source_override
-                if override == "media":
-                    return media_frame
-                elif override == "mirror":
-                    return self._downsample_if_needed(
-                        self._capture.grab()
-                    ) if self._capture else None
-
-                source = self._resolve_media_source(media_frame)
+                source = ep.media_source_override
+                if source == "auto":
+                    source = self.media_detector.resolve(
+                        time.monotonic(), self._media_provider.get_media_info(),
+                        self._grab_screen, self._get_audio_energy_total,
+                    )
                 if source == "media":
                     return media_frame
-                else:
-                    return self._downsample_if_needed(
-                        self._capture.grab()
-                    ) if self._capture else None
-
-        if self._capture is not None:
-            return self._downsample_if_needed(self._capture.grab())
-        return None
+        return self._grab_screen()
 
     def _get_audio_energy_total(self):
         if self._audio_engine is None:
@@ -299,198 +266,6 @@ class UnifiedEngine(BaseEngine):
             return bands["bass"] + bands["mid"] + bands["high"]
         else:
             return self._smooth_bass + self._smooth_mid + self._smooth_high
-
-    def _resolve_media_source(self, media_frame):
-        """미디어 소스 자동판별 — 2-phase + audio idle (v6)."""
-        now = time.monotonic()
-
-        info = self._media_provider.get_media_info() if self._media_provider else None
-        current_hash = hash((info.get("title", ""), info.get("artist", ""))) if info else 0
-
-        if current_hash != self._media_detect_last_hash and current_hash != 0:
-            self._media_detect_last_hash = current_hash
-            self._media_detect_state = "phase1"
-            self._media_detect_decision = (
-                self._media_detect_last_confirmed
-                if self._media_detect_last_confirmed is not None
-                else "media"
-            )
-            self._media_detect_start_time = now
-            self._media_detect_last_check = 0.0
-            self._media_detect_phase1_dynamic_hits = 0
-            self._media_detect_phase2_dynamic_hits = 0
-            self._media_detect_phase2_static_hits  = 0
-            self._media_detect_audio_idle_hits = 0
-            self._media_detect_prev_frame = None
-            self._media_debug(
-                f"[미디어] 새 미디어 감지 — Phase 1 판별 시작 ({MEDIA_DETECT_DURATION:.0f}초)..."
-            )
-
-        if self._media_detect_state == "idle":
-            return "media"
-
-        # ── audio_idle ──
-        if self._media_detect_state == "audio_idle":
-            total_energy = self._get_audio_energy_total()
-            if total_energy is not None and total_energy >= MEDIA_AUDIO_RESUME_THRESHOLD:
-                self._media_detect_audio_resume_hits += 1
-                if self._media_detect_audio_resume_hits >= MEDIA_AUDIO_RESUME_COUNT:
-                    self._media_detect_audio_resume_hits = 0
-                    self._media_detect_state = "phase1"
-                    self._media_detect_decision = (
-                        self._media_detect_last_confirmed
-                        if self._media_detect_last_confirmed is not None
-                        else "media"
-                    )
-                    self._media_detect_start_time = now
-                    self._media_detect_last_check = 0.0
-                    self._media_detect_phase1_dynamic_hits = 0
-                    self._media_detect_phase2_dynamic_hits = 0
-                    self._media_detect_phase2_static_hits  = 0
-                    self._media_detect_audio_idle_hits = 0
-                    self._media_detect_prev_frame = None
-                    self._media_debug("[미디어] 오디오 복귀 감지 → Phase 1 재진입")
-            else:
-                self._media_detect_audio_resume_hits = 0
-            return self._media_detect_decision
-
-        if now - self._media_detect_last_check < MEDIA_DETECT_INTERVAL:
-            return self._media_detect_decision
-
-        self._media_detect_last_check = now
-
-        if self._capture is None:
-            return self._media_detect_decision
-
-        current_capture = self._downsample_if_needed(self._capture.grab())
-        if current_capture is None:
-            return self._media_detect_decision
-
-        if self._media_detect_prev_frame is None:
-            self._media_detect_prev_frame = current_capture.copy()
-            return self._media_detect_decision
-
-        try:
-            prev = self._media_detect_prev_frame.astype(np.float32)
-            curr = current_capture.astype(np.float32)
-            if prev.shape != curr.shape:
-                self._media_detect_prev_frame = current_capture.copy()
-                return self._media_detect_decision
-            mse = float(np.mean((curr - prev) ** 2))
-        except Exception:
-            self._media_detect_prev_frame = current_capture.copy()
-            return self._media_detect_decision
-
-        self._media_detect_prev_frame = current_capture.copy()
-
-        # ── Holding ──
-        if self._media_detect_state == "holding":
-            elapsed = now - self._media_detect_start_time
-            if elapsed >= MEDIA_DETECT_DURATION:
-                self._media_detect_state = "phase2"
-                self._media_detect_phase2_dynamic_hits = 0
-                self._media_detect_phase2_static_hits  = 0
-                self._media_detect_audio_idle_hits = 0
-                lbl = "앨범아트" if self._media_detect_decision == "media" else "미러링"
-                self._media_debug(f"[미디어] 유지 완료 → Phase 2 진입 ({lbl})")
-            return self._media_detect_decision
-
-        # ── Phase 1 ──
-        if self._media_detect_state == "phase1":
-            elapsed = now - self._media_detect_start_time
-
-            if mse >= MEDIA_DETECT_PHASE1_MSE_THRESHOLD:
-                self._media_detect_phase1_dynamic_hits += 1
-                self._media_debug(
-                    f"[미디어] Phase 1: MSE={mse:.1f} "
-                    f"(dynamic {self._media_detect_phase1_dynamic_hits}/{MEDIA_DETECT_PHASE1_DYNAMIC_COUNT}) "
-                    f"[{elapsed:.1f}/{MEDIA_DETECT_DURATION:.0f}s]"
-                )
-                if self._media_detect_phase1_dynamic_hits >= MEDIA_DETECT_PHASE1_DYNAMIC_COUNT:
-                    self._media_detect_decision = "mirror"
-                    self._media_detect_last_confirmed = "mirror"
-                    self._media_detect_state = "phase2"
-                    self._media_detect_phase2_dynamic_hits = 0
-                    self._media_detect_phase2_static_hits  = 0
-                    self._media_detect_audio_idle_hits = 0
-                    self._media_debug("[미디어] Phase 1 완료 → 미러링 확정, Phase 2 진입")
-            else:
-                self._media_detect_phase1_dynamic_hits = 0
-
-            if self._media_detect_state == "phase1" and elapsed >= MEDIA_DETECT_DURATION:
-                self._media_detect_decision = "media"
-                self._media_detect_last_confirmed = "media"
-                self._media_detect_state = "phase2"
-                self._media_detect_phase2_dynamic_hits = 0
-                self._media_detect_phase2_static_hits  = 0
-                self._media_detect_audio_idle_hits = 0
-                self._media_debug("[미디어] Phase 1 완료 → 앨범아트 확정, Phase 2 진입")
-
-            return self._media_detect_decision
-
-        # ── Phase 2 ──
-        if self._media_detect_state == "phase2":
-            if self._media_detect_decision == "media":
-                if mse >= MEDIA_DETECT_PHASE2_MSE_THRESHOLD:
-                    self._media_detect_phase2_dynamic_hits += 1
-                    self._media_detect_phase2_static_hits  = 0
-                    self._media_debug(
-                        f"[미디어] Phase 2 (앨범아트): MSE={mse:.1f} "
-                        f"(dynamic {self._media_detect_phase2_dynamic_hits}/{MEDIA_DETECT_PHASE2_DYNAMIC_COUNT})"
-                    )
-                    if self._media_detect_phase2_dynamic_hits >= MEDIA_DETECT_PHASE2_DYNAMIC_COUNT:
-                        self._media_detect_decision = "mirror"
-                        self._media_detect_last_confirmed = "mirror"
-                        self._media_detect_phase2_dynamic_hits = 0
-                        self._media_detect_phase2_static_hits  = 0
-                        self._media_detect_audio_idle_hits = 0
-                        self._media_debug("[미디어] Phase 2 → 화면 활동 감지, 미러링으로 전환")
-                else:
-                    self._media_detect_phase2_dynamic_hits = 0
-
-                total_energy = self._get_audio_energy_total()
-                if total_energy is not None:
-                    if total_energy < MEDIA_AUDIO_IDLE_THRESHOLD:
-                        self._media_detect_audio_idle_hits += 1
-                        if self._media_detect_audio_idle_hits % 20 == 0:
-                            self._media_debug(
-                                f"[미디어] Phase 2: 오디오 idle "
-                                f"({self._media_detect_audio_idle_hits}/{MEDIA_AUDIO_IDLE_COUNT})"
-                            )
-                        if self._media_detect_audio_idle_hits >= MEDIA_AUDIO_IDLE_COUNT:
-                            self._media_detect_decision = "mirror"
-                            self._media_detect_last_confirmed = "mirror"
-                            self._media_detect_state = "audio_idle"
-                            self._media_debug(
-                                "[미디어] 오디오 무음 감지 → 미러링으로 복귀 (audio_idle)"
-                            )
-                    else:
-                        self._media_detect_audio_idle_hits = 0
-
-            else:  # "mirror"
-                if mse < MEDIA_DETECT_PHASE2_MSE_THRESHOLD:
-                    self._media_detect_phase2_static_hits  += 1
-                    self._media_detect_phase2_dynamic_hits = 0
-                    self._media_debug(
-                        f"[미디어] Phase 2 (미러링): MSE={mse:.1f} "
-                        f"(static {self._media_detect_phase2_static_hits}/{MEDIA_DETECT_PHASE2_STATIC_COUNT})"
-                    )
-                    if self._media_detect_phase2_static_hits >= MEDIA_DETECT_PHASE2_STATIC_COUNT:
-                        total_energy = self._get_audio_energy_total()
-                        if total_energy is not None and total_energy < MEDIA_AUDIO_IDLE_THRESHOLD:
-                            self._media_detect_phase2_static_hits = 0
-                            self._media_debug("[미디어] Phase 2 → 정적 + 무음, 미러링 유지")
-                        else:
-                            self._media_detect_decision = "media"
-                            self._media_detect_last_confirmed = "media"
-                            self._media_detect_phase2_dynamic_hits = 0
-                            self._media_detect_phase2_static_hits  = 0
-                            self._media_detect_audio_idle_hits = 0
-                            self._media_debug("[미디어] Phase 2 → 화면 정적 감지, 앨범아트로 전환")
-                else:
-                    self._media_detect_phase2_static_hits = 0
-
-        return self._media_detect_decision
 
     # ══════════════════════════════════════════════════════════════
     #  초기화
@@ -810,8 +585,7 @@ class UnifiedEngine(BaseEngine):
                     self._media_provider.start()
                 if not ep.audio_enabled and self._audio_engine is None:
                     self._init_audio_monitor()
-                self._media_detect_state = "idle"
-                self._media_detect_last_hash = 0
+                self.media_detector.reset()
             else:
                 if self._media_provider is not None:
                     self._media_provider.stop()
@@ -820,28 +594,13 @@ class UnifiedEngine(BaseEngine):
                     self._audio_engine.stop()
                     self._audio_engine = None
                     self._audio_monitor_only = False
-                self._media_detect_state = "idle"
-                self._media_detect_last_hash = 0
+                self.media_detector.reset()
 
         # ── ★ 자동 판별 결과 수동 반전 처리 ──
         if (ep.media_source_override == "auto"
                 and ep.media_decision_toggle_count != self._prev_media_toggle_count):
             self._prev_media_toggle_count = ep.media_decision_toggle_count
-            if self._media_detect_decision == "media":
-                self._media_detect_decision = "mirror"
-            else:
-                self._media_detect_decision = "media"
-            self._media_detect_state = "holding"
-            self._media_detect_start_time = time.monotonic()
-            self._media_detect_phase1_dynamic_hits = 0
-            self._media_detect_phase2_dynamic_hits = 0
-            self._media_detect_phase2_static_hits  = 0
-            self._media_detect_audio_idle_hits = 0
-            self._media_detect_prev_frame = None
-            lbl = "앨범아트" if self._media_detect_decision == "media" else "미러링"
-            self._media_debug(
-                f"[미디어] 수동 전환 → {lbl} ({MEDIA_DETECT_DURATION:.0f}초 유지 후 Phase 2 진입)"
-            )
+            self.media_detector.flip(time.monotonic())
 
         # ── 레이아웃 dirty ──
         if ep.display_enabled:

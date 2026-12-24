@@ -44,6 +44,7 @@
 
 import os
 import copy
+import time
 import psutil
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton, QLabel,
@@ -702,8 +703,8 @@ class ControlTab(QWidget):
                 # 토글 조합 변경 → 엔진 재시작 필요
                 self._sync_config_from_ui()
                 if self._engine_ctrl and self._engine_ctrl.engine:
-                    self._last_media_confirmed = getattr(
-                        self._engine_ctrl.engine, '_media_detect_last_confirmed', None
+                    self._last_media_confirmed = (
+                        self._engine_ctrl.engine.media_detector.last_confirmed
                     )
                 self.request_mode_switch.emit(self._get_engine_mode_string())
             else:
@@ -996,8 +997,8 @@ class ControlTab(QWidget):
             self._sync_config_from_ui()
             # ★ 엔진 재시작 전 직전 확정값 보존
             if self._engine_ctrl and self._engine_ctrl.engine:
-                self._last_media_confirmed = getattr(
-                    self._engine_ctrl.engine, '_media_detect_last_confirmed', None
+                self._last_media_confirmed = (
+                    self._engine_ctrl.engine.media_detector.last_confirmed
                 )
             self.request_mode_switch.emit(self._get_engine_mode_string())
 
@@ -1028,8 +1029,8 @@ class ControlTab(QWidget):
             self._sync_config_from_ui()
             # ★ 엔진 재시작 전 직전 확정값 보존
             if self._engine_ctrl and self._engine_ctrl.engine:
-                self._last_media_confirmed = getattr(
-                    self._engine_ctrl.engine, '_media_detect_last_confirmed', None
+                self._last_media_confirmed = (
+                    self._engine_ctrl.engine.media_detector.last_confirmed
                 )
             self.request_mode_switch.emit(self._get_engine_mode_string())
 
@@ -1148,9 +1149,8 @@ class ControlTab(QWidget):
 
         # ★ 현재 소스 판별 결과를 미러링 패널에 전달 (미디어 있을 때만)
         if hasattr(self, 'section_mirror') and info:
-            decision = getattr(engine, '_media_detect_decision', "media")
-            state = getattr(engine, '_media_detect_state', "idle")
-            self.section_mirror.update_current_source(decision, state)
+            detector = engine.media_detector
+            self.section_mirror.update_current_source(detector.decision, detector.state)
 
     def _on_refresh_thumbnail_requested(self):
         """★ 썸네일 새로고침 버튼 클릭."""
@@ -1165,12 +1165,7 @@ class ControlTab(QWidget):
         with provider._lock:
             provider._media_hash = 0
 
-        engine._media_detect_state = "phase1"
-        engine._media_detect_decision = "media"
-        engine._media_detect_start_time = __import__('time').monotonic()
-        engine._media_detect_last_hash = 0
-        engine._media_detect_phase1_dynamic_hits = 0
-        engine._media_detect_prev_frame = None
+        engine.media_detector.restart(time.monotonic())
 
         self._update_media_thumbnail()
 
