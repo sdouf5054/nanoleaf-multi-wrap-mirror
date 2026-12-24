@@ -8,6 +8,7 @@ import copy
 import os
 import subprocess
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -125,7 +126,7 @@ class TestCaptureErrors(unittest.TestCase):
         cap._alive = True
         cap.last_frame = np.zeros((32, 64, 3), np.uint8)
         self.assertIsNotNone(cap.grab())
-        cap._on_stopped(None)
+        cap._on_stopped(False)
         self.assertIsNone(cap.grab())
 
 
@@ -156,55 +157,112 @@ def _sample_buffer(bgra, status):
     return sample
 
 
-@unittest.skipUnless(IS_MACOS, "macOS 전용")
-class TestStreamFlow(unittest.TestCase):
-    """OS의 SCStream만 가짜로 바꾸고 콜백 → 프레임 → 복구 경로를 확인."""
+class FakeStream:
+    """SCStream 대역 — 열릴 때마다 instances에 기록."""
+
+    instances = []
+
+    @classmethod
+    def alloc(cls):
+        return cls()
+
+    def initWithFilter_configuration_delegate_(self, _filter, cfg, handler):
+        self.cfg, self.handler, self.stopped = cfg, handler, False
+        self.output_types = []
+        FakeStream.instances.append(self)
+        return self
+
+    def addStreamOutput_type_sampleHandlerQueue_error_(self, _handler, kind, _queue, _err):
+        self.output_types.append(kind)
+        return True, None
+
+    def startCaptureWithCompletionHandler_(self, done):
+        import ScreenCaptureKit as SCK
+        done(None)
+        if not self.cfg.capturesAudio():
+            self.push((0, 0, 255, 255), SCK.SCFrameStatusComplete)
+
+    def stopCaptureWithCompletionHandler_(self, done):
+        self.stopped = True
+        done(None)
+
+    def push(self, bgra, status=0):
+        self.handler.stream_didOutputSampleBuffer_ofType_(
+            None, _sample_buffer(bgra, status), 0)
+
+    def push_audio(self, stereo, planar=True):
+        self.handler.stream_didOutputSampleBuffer_ofType_(
+            None, _audio_buffer(stereo, planar), 1)
+
+    def die(self, error=None):
+        self.handler.stream_didStopWithError_(None, error)
+
+
+def _audio_buffer(stereo, planar):
+    """(frames, 2) float32 → 실제 PCM CMSampleBuffer."""
+    import CoreMedia as CM
+    stereo = np.ascontiguousarray(stereo, dtype=np.float32)
+    frames, channels = stereo.shape
+    data = (stereo.T if planar else stereo).tobytes()
+    frame_bytes = 4 if planar else 4 * channels
+    flags = 1 | 8 | (32 if planar else 0)          # float | packed | non-interleaved
+    asbd = (48000.0, int.from_bytes(b"lpcm", "big"), flags,
+            frame_bytes, 1, frame_bytes, channels, 32, 0)
+    _, fmt = CM.CMAudioFormatDescriptionCreate(None, asbd, 0, None, 0, None, None, None)
+    _, block = CM.CMBlockBufferCreateWithMemoryBlock(
+        None, None, len(data), None, None, 0, len(data), 1, None)
+    CM.CMBlockBufferReplaceDataBytes(data, block, 0, len(data))
+    err, sample = CM.CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+        None, block, fmt, frames, CM.CMTimeMake(0, 48000), None, None)
+    assert err == 0, err
+    return sample
+
+
+def _user_stopped_error():
+    import ScreenCaptureKit as SCK
+    from Foundation import NSError
+    return NSError.errorWithDomain_code_userInfo_(
+        SCK.SCStreamErrorDomain, SCK.SCStreamErrorUserStopped, None)
+
+
+class _FakeStreamCase(unittest.TestCase):
+    """OS의 SCStream만 가짜로 바꾸고 나머지는 실제 코드를 사용."""
 
     def setUp(self):
-        import ScreenCaptureKit as SCK
-        from core import capture_macos as cm
+        from core import audio_macos, capture_macos, sck_macos
         from core.display_macos import Display
-        self.SCK, self.cm = SCK, cm
-        self.streams = streams = []
-
-        class FakeStream:
-            @classmethod
-            def alloc(cls):
-                return cls()
-
-            def initWithFilter_configuration_delegate_(self, _filter, cfg, handler):
-                self.cfg, self.handler, self.stopped = cfg, handler, False
-                streams.append(self)
-                return self
-
-            def addStreamOutput_type_sampleHandlerQueue_error_(self, *_args):
-                return True, None
-
-            def startCaptureWithCompletionHandler_(self, done):
-                done(None)
-                self.push((0, 0, 255, 255))
-
-            def stopCaptureWithCompletionHandler_(self, done):
-                self.stopped = True
-                done(None)
-
-            def push(self, bgra, status=SCK.SCFrameStatusComplete):
-                self.handler.stream_didOutputSampleBuffer_ofType_(
-                    None, _sample_buffer(bgra, status), SCK.SCStreamOutputTypeScreen)
-
+        self.streams = FakeStream.instances = []
         display = Display(2, "05e3-2701", 2560, 1440, False, False)
         for target, name, value in (
-            (cm.SCK, "SCStream", FakeStream),
-            (cm.SCK, "SCContentFilter", mock.MagicMock()),
-            (cm, "list_displays", lambda: [display]),
-            (cm.MacScreenCapture, "_find_sc_display", lambda _self, _id: object()),
-            (cm.Quartz, "CGPreflightScreenCaptureAccess", lambda: True),
+            (sck_macos.SCK, "SCStream", FakeStream),
+            (sck_macos.SCK, "SCContentFilter", mock.MagicMock()),
+            (sck_macos.Stream, "_find_display", lambda _self: object()),
+            (sck_macos.Quartz, "CGPreflightScreenCaptureAccess", lambda: True),
+            (capture_macos, "list_displays", lambda: [display]),
+            (audio_macos, "list_displays", lambda: [display]),
+            (audio_macos, "_RESTART_DELAYS", (0.01,)),
         ):
             p = mock.patch.object(target, name, value)
             p.start()
             self.addCleanup(p.stop)
 
-        self.cap = cm.MacScreenCapture("05e3-2701", 64, 32)
+    def wait_until(self, condition, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "시간 초과")
+            time.sleep(0.01)
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestStreamFlow(_FakeStreamCase):
+    """콜백 → 프레임 → 복구 경로."""
+
+    def setUp(self):
+        super().setUp()
+        import ScreenCaptureKit as SCK
+        from core.capture_macos import MacScreenCapture
+        self.SCK = SCK
+        self.cap = MacScreenCapture("05e3-2701", 64, 32)
         self.assertTrue(self.cap.start(target_fps=36))
         self.addCleanup(self.cap.stop)
 
@@ -229,7 +287,7 @@ class TestStreamFlow(unittest.TestCase):
 
     def test_recovers_after_stream_dies(self):
         old = self.streams[0]
-        old.handler.stream_didStopWithError_(None, None)
+        old.die()
         self.assertIsNone(self.cap.grab())
 
         self.cap._recreate()
@@ -238,8 +296,15 @@ class TestStreamFlow(unittest.TestCase):
 
         # 이전 스트림의 늦은 콜백이 새 스트림을 건드리지 않음
         old.push((255, 255, 255, 255))
-        old.handler.stream_didStopWithError_(None, None)
+        old.die()
         self.assertEqual(self.pixel(), [255, 0, 0])
+
+    def test_user_stop_is_respected(self):
+        """메뉴 막대에서 공유를 중지하면 되살리지 않음."""
+        self.streams[0].die(_user_stopped_error())
+        self.cap._recreate()
+        self.assertEqual(len(self.streams), 1)
+        self.assertIsNone(self.cap.grab())
 
     def test_stop_ends_stream(self):
         self.cap.stop()
@@ -247,6 +312,88 @@ class TestStreamFlow(unittest.TestCase):
         self.assertIsNone(self.cap.grab())
         self.cap._recreate()                    # 정지 후에는 되살아나지 않음
         self.assertEqual(len(self.streams), 1)
+
+
+def _tone(freq, frames, start=0, amplitude=0.5):
+    t = (np.arange(frames) + start) / 48000
+    return np.repeat((amplitude * np.sin(2 * np.pi * freq * t))[:, None], 2, axis=1)
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestMacAudio(_FakeStreamCase):
+    def test_both_channel_layouts_become_mono(self):
+        from core.audio_macos import sample_buffer_to_mono
+        stereo = np.stack([np.linspace(-1, 1, 960), np.zeros(960)], axis=1)
+        for planar in (True, False):
+            mono = sample_buffer_to_mono(_audio_buffer(stereo, planar))
+            np.testing.assert_allclose(mono, stereo.mean(axis=1), atol=1e-6)
+
+    def test_small_buffers_are_joined_without_gaps(self):
+        from core.audio_macos import MacAudioSource
+        blocks = []
+        source = MacAudioSource(2048, blocks.append)
+        source.start()
+        self.addCleanup(source.stop)
+        signal = np.arange(9600, dtype=np.float32) / 9600
+        for i in range(0, 9600, 960):
+            self.streams[0].push_audio(np.repeat(signal[i:i + 960, None], 2, axis=1))
+        self.assertEqual([len(b) for b in blocks], [2048] * 4)
+        np.testing.assert_allclose(np.concatenate(blocks), signal[:8192], atol=1e-6)
+
+    def _engine(self):
+        from core.audio_engine import AudioEngine
+        engine = AudioEngine(device_index=7)       # Windows에서 저장된 장치 번호는 무시
+        engine.start()
+        self.addCleanup(engine.stop)
+        return engine
+
+    def _play(self, freq, seconds=0.5):
+        for i in range(0, int(48000 * seconds), 960):
+            self.streams[-1].push_audio(_tone(freq, 960, i))
+
+    def test_tones_land_in_the_right_band(self):
+        for freq, band in ((100, 0), (1000, 1), (6000, 2)):
+            engine = self._engine()
+            self._play(freq)
+            raw = engine.get_raw_fft()
+            peak = engine.fft_freqs[int(np.argmax(raw))]
+            self.assertAlmostEqual(peak, freq, delta=24)
+            masks = (engine._bass_mask, engine._mid_mask, engine._high_mask)
+            energy = [float(np.sum(raw[m] ** 2)) for m in masks]
+            self.assertEqual(int(np.argmax(energy)), band)
+            engine.stop()
+
+    def test_silence_is_zero(self):
+        engine = self._engine()
+        self.streams[-1].push_audio(np.zeros((4096, 2)))
+        self.assertEqual(max(engine.get_band_energies().values()), 0.0)
+
+    def test_restarts_after_stream_dies(self):
+        engine = self._engine()
+        self._play(100)
+        self.assertGreater(engine.get_band_energies()["bass"], 0.5)
+        self.streams[0].die()
+        self.assertLess(engine.get_band_energies()["bass"], 0.5)   # 마지막 세기로 굳지 않음
+        self.wait_until(lambda: len(self.streams) == 2)
+        self._play(100)
+        self.assertGreater(engine.get_band_energies()["bass"], 0.5)
+
+    def test_user_stop_is_respected(self):
+        self._engine()
+        self.streams[0].die(_user_stopped_error())
+        time.sleep(0.15)
+        self.assertEqual(len(self.streams), 1)
+
+    def test_stop_during_restart_leaves_nothing_running(self):
+        engine = self._engine()
+        self.streams[0].die()
+        engine.stop()
+        time.sleep(0.15)
+        self.assertTrue(all(s.stopped for s in self.streams))
+
+    def test_ui_enables_audio(self):
+        from core.audio_engine import HAS_AUDIO
+        self.assertTrue(HAS_AUDIO)
 
 
 class TestMonitorLossRecovery(unittest.TestCase):

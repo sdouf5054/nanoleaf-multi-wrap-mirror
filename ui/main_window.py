@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer, QAbstractNativeEventFilter
 from PySide6.QtGui import QIcon
 
-from core.audio_engine import HAS_PYAUDIO
+from core.audio_engine import HAS_AUDIO
 from core.config import save_config
 from core.device_manager import DeviceManager
 from core.engine_controller import EngineController
@@ -477,7 +477,7 @@ class MainWindow(QMainWindow):
 
     def _on_audio_cycle(self):
         """★ 오디오 모드 순환 핫키 처리."""
-        if not HAS_PYAUDIO:
+        if not HAS_AUDIO:
             return
         self.tab_control.cycle_audio_mode()
 

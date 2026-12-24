@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QFont, QCursor, QPixmap
 
-from core.audio_engine import HAS_PYAUDIO
+from core.audio_engine import HAS_AUDIO
 from core.media_session import HAS_MEDIA_SESSION
 from ui.widgets.no_scroll_slider import NoScrollSlider
 from ui.widgets.toggle_switch import ToggleSwitch
@@ -216,7 +216,7 @@ class CompactWindow(QWidget):
         row.addWidget(self.toggle_display)
         self.toggle_audio = ToggleSwitch("오디오")
         self.toggle_audio.toggled.connect(self._on_audio_toggled)
-        self.toggle_audio.setEnabled(HAS_PYAUDIO)
+        self.toggle_audio.setEnabled(HAS_AUDIO)
         row.addWidget(self.toggle_audio)
         self.toggle_media = ToggleSwitch("미디어")
         self.toggle_media.toggled.connect(self._on_media_toggled)

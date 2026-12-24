@@ -1,4 +1,9 @@
-"""오디오 엔진 — WASAPI Loopback + FFT + 다중 대역 에너지 추출 v4
+"""오디오 엔진 — 시스템 소리 캡처 + FFT + 다중 대역 에너지 추출 v4
+
+[소리 입력]
+- Windows: WASAPI Loopback (_LoopbackSource)
+- macOS: ScreenCaptureKit (core/audio_macos.py)
+둘 다 block_size 길이의 모노 블록을 전달하고, 분석은 AudioEngine이 공통으로 처리합니다.
 
 [주요 변경 v4]
 - ★ get_raw_fft() 추가 — 최신 FFT magnitude 스펙트럼 원본 반환
@@ -9,14 +14,24 @@
 - 밴드별 독립 AGC
 """
 
+import importlib.util
+
 import numpy as np
 import threading
+
+from core.platform import IS_MACOS
 
 try:
     import pyaudiowpatch as pyaudio
     HAS_PYAUDIO = True
 except ImportError:
     HAS_PYAUDIO = False
+
+# 이 환경에서 오디오 반응을 쓸 수 있는지 — UI는 이 값으로 토글 활성화를 결정
+HAS_AUDIO = (
+    importlib.util.find_spec("ScreenCaptureKit") is not None if IS_MACOS
+    else HAS_PYAUDIO
+)
 
 # ── 주파수 대역 정의 (Hz) ─────────────────────────────────────────
 BAND_BASS = (20, 250)
@@ -97,8 +112,80 @@ def _build_log_bands(n_bands, freq_min, freq_max, fft_freqs):
     return band_bins
 
 
+class _LoopbackSource:
+    """WASAPI Loopback 입력 (Windows)."""
+
+    def __init__(self, device_index, block_size, on_block):
+        if not HAS_PYAUDIO:
+            raise ImportError("PyAudioWPatch가 필요합니다.\npip install PyAudioWPatch")
+        self._block_size = block_size
+        self._on_block = on_block
+        self._stream = None
+        self._pa = pyaudio.PyAudio()
+
+        if device_index is not None:
+            info = self._pa.get_device_info_by_index(device_index)
+        else:
+            info = _find_wasapi_loopback(self._pa)
+            if info is None:
+                self._pa.terminate()
+                raise RuntimeError(
+                    "WASAPI Loopback 디바이스를 찾을 수 없습니다.\n"
+                    "pip install PyAudioWPatch 확인."
+                )
+        self.name = info.get("name", "Unknown")
+        self.device_index = int(info["index"])
+        self.sample_rate = int(info["defaultSampleRate"])
+        self._channels = int(info["maxInputChannels"])
+
+    def start(self):
+        self._stream = self._pa.open(
+            format=pyaudio.paFloat32,
+            channels=self._channels,
+            rate=self.sample_rate,
+            input=True,
+            input_device_index=self.device_index,
+            frames_per_buffer=self._block_size,
+            stream_callback=self._callback,
+        )
+        self._stream.start_stream()
+
+    def stop(self):
+        if self._stream is not None:
+            try:
+                self._stream.stop_stream()
+                self._stream.close()
+            except Exception:
+                pass
+            self._stream = None
+        try:
+            self._pa.terminate()
+        except Exception:
+            pass
+
+    def _callback(self, in_data, frame_count, time_info, status):
+        try:
+            audio = np.frombuffer(in_data, dtype=np.float32)
+            if self._channels > 1:
+                n_frames = len(audio) // self._channels
+                audio = audio[:n_frames * self._channels]
+                audio = audio.reshape(n_frames, self._channels).mean(axis=1)
+            self._on_block(audio)
+        except Exception:
+            pass
+        return (None, pyaudio.paContinue)
+
+
+def _create_source(device_index, block_size, on_block):
+    if IS_MACOS:
+        # 시스템 전체 소리를 받으므로 장치 번호는 사용하지 않음
+        from core.audio_macos import MacAudioSource
+        return MacAudioSource(block_size, on_block)
+    return _LoopbackSource(device_index, block_size, on_block)
+
+
 class AudioEngine:
-    """WASAPI Loopback 오디오 캡처 + 다중 대역 FFT 에너지 추출.
+    """시스템 소리 캡처 + 다중 대역 FFT 에너지 추출.
 
     두 가지 출력을 동시 제공:
     1. 3밴드 (bass/mid/high) — pulse 모드용
@@ -111,9 +198,6 @@ class AudioEngine:
     def __init__(self, device_index=None, block_size=DEFAULT_BLOCK_SIZE,
                  n_bands=DEFAULT_N_BANDS, sensitivity=1.0,
                  smoothing=ENERGY_SMOOTHING):
-        if not HAS_PYAUDIO:
-            raise ImportError("PyAudioWPatch가 필요합니다.\npip install PyAudioWPatch")
-
         self.block_size = block_size
         self.n_bands = n_bands
         self.smoothing = smoothing
@@ -122,25 +206,9 @@ class AudioEngine:
         self.mid_sensitivity = sensitivity
         self.high_sensitivity = sensitivity
 
-        self._pa = pyaudio.PyAudio()
-        self._stream = None
         self._lock = threading.Lock()
-
-        # 디바이스 탐지
-        if device_index is not None:
-            self._device_info = self._pa.get_device_info_by_index(device_index)
-        else:
-            self._device_info = _find_wasapi_loopback(self._pa)
-            if self._device_info is None:
-                self._pa.terminate()
-                raise RuntimeError(
-                    "WASAPI Loopback 디바이스를 찾을 수 없습니다.\n"
-                    "pip install PyAudioWPatch 확인."
-                )
-
-        self._device_index = int(self._device_info["index"])
-        self._sample_rate = int(self._device_info["defaultSampleRate"])
-        self._channels = int(self._device_info["maxInputChannels"])
+        self._source = _create_source(device_index, block_size, self._process_block)
+        self._sample_rate = self._source.sample_rate
 
         # ── FFT 사전 계산 ──
         self._fft_freqs = np.fft.rfftfreq(block_size, 1.0 / self._sample_rate)
@@ -186,40 +254,21 @@ class AudioEngine:
 
     @property
     def device_index(self):
-        return self._device_index
+        return getattr(self._source, "device_index", None)
 
     @property
     def device_name(self):
-        return self._device_info.get("name", "Unknown")
+        return self._source.name
 
     def start(self):
         if self._running:
             return
-        self._stream = self._pa.open(
-            format=pyaudio.paFloat32,
-            channels=self._channels,
-            rate=self._sample_rate,
-            input=True,
-            input_device_index=self._device_index,
-            frames_per_buffer=self.block_size,
-            stream_callback=self._audio_callback,
-        )
-        self._stream.start_stream()
+        self._source.start()
         self._running = True
 
     def stop(self):
         self._running = False
-        if self._stream is not None:
-            try:
-                self._stream.stop_stream()
-                self._stream.close()
-            except Exception:
-                pass
-            self._stream = None
-        try:
-            self._pa.terminate()
-        except Exception:
-            pass
+        self._source.stop()
         with self._lock:
             self._bass = self._mid = self._high = self._peak = 0.0
             self._spectrum[:] = 0.0
@@ -247,17 +296,9 @@ class AudioEngine:
         with self._lock:
             return self._raw_fft.copy()
 
-    def _audio_callback(self, in_data, frame_count, time_info, status):
+    def _process_block(self, audio):
+        """모노 블록 하나를 분석. 오디오 입력 스레드에서 호출됨."""
         try:
-            audio_data = np.frombuffer(in_data, dtype=np.float32)
-
-            if self._channels > 1:
-                n_frames = len(audio_data) // self._channels
-                audio_data = audio_data[:n_frames * self._channels]
-                audio = audio_data.reshape(n_frames, self._channels).mean(axis=1)
-            else:
-                audio = audio_data
-
             if len(audio) > self.block_size:
                 audio = audio[:self.block_size]
 
@@ -331,5 +372,3 @@ class AudioEngine:
 
         except Exception:
             pass
-
-        return (None, pyaudio.paContinue)

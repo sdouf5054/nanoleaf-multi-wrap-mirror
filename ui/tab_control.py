@@ -74,7 +74,7 @@ from ui.panels.display_mirror_section import DisplayMirrorSection
 from ui.panels.audio_reactive_section import AudioReactiveSection
 
 # ── 오디오 디바이스 목록 ──
-from core.audio_engine import list_loopback_devices, HAS_PYAUDIO
+from core.audio_engine import list_loopback_devices, HAS_AUDIO
 from core.platform import AUTO_MONITOR, IS_MACOS, list_monitor_choices
 
 # ── ★ 미디어 연동 ──
@@ -133,7 +133,7 @@ class ControlTab(QWidget):
         opts = config.get("options", {})
         self._display_on = opts.get("default_display_enabled", False)
         # 이 환경에서 쓸 수 없는 기능은 켜진 상태로 시작하지 않음 (엔진 시작 실패 방지)
-        self._audio_on = opts.get("default_audio_enabled", False) and HAS_PYAUDIO
+        self._audio_on = opts.get("default_audio_enabled", False) and HAS_AUDIO
         self._media_on = opts.get("default_media_enabled", False) and HAS_MEDIA_SESSION
         self._last_media_confirmed = None  # ★ 엔진 재시작 시 판별값 보존
         self._media_before_display_off = False  # ★ 디스플레이 OFF 시 미디어 토글 상태 보존
@@ -300,12 +300,11 @@ class ControlTab(QWidget):
         self.toggle_audio.setChecked(self._audio_on)
         self.toggle_audio.toggled.connect(self._on_audio_toggled)
         toggle_row.addWidget(self.toggle_audio)
-        if not HAS_PYAUDIO:
+        if not HAS_AUDIO:
             self.toggle_audio.setEnabled(False)
+            package = "pyobjc-framework-ScreenCaptureKit" if IS_MACOS else "PyAudioWPatch"
             self.toggle_audio.setToolTip(
-                "macOS에서는 아직 지원하지 않습니다." if IS_MACOS else
-                "PyAudioWPatch 패키지가 설치되지 않았습니다.\n"
-                "pip install PyAudioWPatch"
+                f"{package} 패키지가 설치되지 않았습니다.\npip install {package}"
             )
 
         # ★ 미디어 연동 토글
@@ -404,8 +403,10 @@ class ControlTab(QWidget):
             monitor_row.addStretch()
             lay.addLayout(monitor_row)
 
+        # macOS는 시스템 전체 소리를 받으므로 장치 선택을 표시하지 않음
         audio_row = QHBoxLayout()
-        audio_row.addWidget(QLabel("오디오 디바이스:"))
+        lbl_audio_device = QLabel("오디오 디바이스:")
+        audio_row.addWidget(lbl_audio_device)
         self.combo_audio_device = QComboBox()
         self._refresh_audio_devices()
         saved_dev = self.config.get("options", {}).get("audio_device_index")
@@ -422,6 +423,9 @@ class ControlTab(QWidget):
         audio_row.addWidget(btn_refresh)
         audio_row.addStretch()
         lay.addLayout(audio_row)
+        if IS_MACOS:
+            for w in (lbl_audio_device, self.combo_audio_device, btn_refresh):
+                w.hide()
 
         self._main_layout.addWidget(grp)
 
@@ -847,7 +851,7 @@ class ControlTab(QWidget):
             self.toggle_display.blockSignals(False)
 
         if "audio_enabled" in data:
-            self._audio_on = data["audio_enabled"] and HAS_PYAUDIO
+            self._audio_on = data["audio_enabled"] and HAS_AUDIO
             self.toggle_audio.blockSignals(True)
             self.toggle_audio.setChecked(self._audio_on)
             self.toggle_audio.blockSignals(False)
@@ -1515,9 +1519,8 @@ class ControlTab(QWidget):
     def _refresh_audio_devices(self):
         self.combo_audio_device.clear()
         self.combo_audio_device.addItem("자동 (기본 출력 디바이스)", None)
-        if HAS_PYAUDIO:
-            for idx, name, sr, ch in list_loopback_devices():
-                self.combo_audio_device.addItem(f"{name} ({sr}Hz, {ch}ch)", idx)
+        for idx, name, sr, ch in list_loopback_devices():
+            self.combo_audio_device.addItem(f"{name} ({sr}Hz, {ch}ch)", idx)
 
     def _refresh_monitors(self):
         """모니터 목록 갱신. 저장된 모니터가 꺼져 있어도 선택은 유지한다."""

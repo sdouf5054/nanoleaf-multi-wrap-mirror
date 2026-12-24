@@ -11,7 +11,7 @@ Pillow>=10.0
 # Qt
 PySide6>=6.6
 
-# Screen capture
+# Screen capture (macOS는 시스템 소리도 ScreenCaptureKit으로 캡처)
 mss>=9.0; sys_platform != "darwin"
 dxcam; sys_platform == "win32"                          # DXGI Desktop Duplication (optional fallback)
 pyobjc-framework-ScreenCaptureKit>=10.0; sys_platform == "darwin"
