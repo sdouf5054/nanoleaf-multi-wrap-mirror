@@ -1,8 +1,7 @@
-"""대역 비율 그라데이션 미리보기 위젯."""
+"""Colours of the frequency bands along the strip, with a line between low, middle and high tones."""
 
-from PySide6.QtWidgets import QWidget
 from PySide6.QtGui import QColor, QPainter
-from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QWidget
 
 from core.engine_utils import _remap_t
 
@@ -16,37 +15,31 @@ RAINBOW_KEYPOINTS = [
 
 def rainbow_color_at(t):
     t = max(0.0, min(1.0, t))
-    for i in range(len(RAINBOW_KEYPOINTS) - 1):
-        t0, r0, g0, b0 = RAINBOW_KEYPOINTS[i]
-        t1, r1, g1, b1 = RAINBOW_KEYPOINTS[i + 1]
+    for (t0, *start), (t1, *end) in zip(RAINBOW_KEYPOINTS, RAINBOW_KEYPOINTS[1:]):
         if t <= t1:
-            f = (t - t0) / (t1 - t0) if t1 > t0 else 0
-            return (int(r0 + (r1 - r0) * f), int(g0 + (g1 - g0) * f), int(b0 + (b1 - b0) * f))
-    return (160, 0, 220)
+            f = (t - t0) / (t1 - t0)
+            return tuple(int(a + (b - a) * f) for a, b in zip(start, end))
 
 
 class GradientPreview(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._zone_weights = (33, 33, 34)
-        self.setFixedHeight(20)
-        self.setMinimumWidth(100)
+        self.setFixedHeight(18)
 
     def set_zone_weights(self, bass, mid, high):
         self._zone_weights = (bass, mid, high)
         self.update()
 
-    def paintEvent(self, event):
+    def paintEvent(self, _event):
         painter = QPainter(self)
-        w, h = self.width(), self.height()
-        for x in range(w):
-            t = _remap_t(x / max(1, w - 1), self._zone_weights)
-            r, g, b = rainbow_color_at(t)
-            painter.setPen(QColor(r, g, b))
-            painter.drawLine(x, 0, x, h)
-        bp = self._zone_weights[0] / 100.0
-        mp = self._zone_weights[1] / 100.0
-        painter.setPen(QColor(255, 255, 255, 120))
-        painter.drawLine(int(bp * w), 0, int(bp * w), h)
-        painter.drawLine(int((bp + mp) * w), 0, int((bp + mp) * w), h)
+        width, height = self.width(), self.height()
+        for x in range(width):
+            t = _remap_t(x / max(1, width - 1), self._zone_weights)
+            painter.setPen(QColor(*rainbow_color_at(t)))
+            painter.drawLine(x, 0, x, height)
+        bass, mid, _ = self._zone_weights
+        painter.setPen(QColor(255, 255, 255, 160))
+        for share in (bass, bass + mid):
+            painter.drawLine(int(share * width / 100), 0, int(share * width / 100), height)
         painter.end()

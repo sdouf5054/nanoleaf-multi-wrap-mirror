@@ -12,7 +12,7 @@ from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtWidgets import QApplication, QMainWindow, QTabWidget
+from PySide6.QtWidgets import QApplication, QMainWindow
 from PySide6.QtCore import QObject
 
 _app = QApplication.instance() or QApplication(sys.argv)
@@ -38,19 +38,13 @@ class TestMainWindowStructure(unittest.TestCase):
     def test_is_qmainwindow(self):
         self.assertIsInstance(self.win, QMainWindow)
 
-    def test_has_tab_widget(self):
-        central = self.win.centralWidget()
-        self.assertIsInstance(central, QTabWidget)
-
-    def test_has_four_tabs(self):
-        self.assertEqual(self.win.tabs.count(), 4)
-
-    def test_tab_names(self):
-        names = [self.win.tabs.tabText(i) for i in range(4)]
-        self.assertIn("컨트롤", names)
-        self.assertIn("색상 보정", names)
-        self.assertIn("LED 설정", names)
-        self.assertIn("옵션", names)
+    def test_sidebar_opens_every_page(self):
+        pages = (self.win.tab_control, self.win.tab_color, self.win.tab_setup, self.win.tab_options)
+        names = [item.text() for item in self.win._nav.buttons()]
+        self.assertEqual(names, ["조명", "색상 보정", "LED 배치", "옵션"])
+        for item, page in zip(self.win._nav.buttons(), pages):
+            item.click()
+            self.assertIs(self.win.pages.currentWidget(), page)
 
     def test_window_title(self):
         self.assertEqual(self.win.windowTitle(), "Nanoleaf Screen Mirror")
@@ -66,9 +60,6 @@ class TestMainWindowStructure(unittest.TestCase):
     def test_has_tray(self):
         from ui.tray import SystemTray
         self.assertIsInstance(self.win.tray, SystemTray)
-
-    def test_has_status_bar(self):
-        self.assertIsNotNone(self.win.statusBar())
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -176,7 +167,6 @@ class TestSessionAndDisplay(unittest.TestCase):
 
     def test_lock_state_initial(self):
         self.assertFalse(self.win._was_running_before_lock)
-        self.assertIsNone(self.win._lock_restart_mode)
 
     def test_session_filter_exists(self):
         self.assertIsNotNone(self.win._session_filter)
@@ -212,7 +202,7 @@ class TestMainWindowEngineControl(unittest.TestCase):
 
     def test_media_detection_is_shown_restarted_and_carried_over(self):
         from core.unified_engine import UnifiedEngine
-        tab, bridge = self.win.tab_control, self.win._compact_bridge
+        tab, compact = self.win.tab_control, self.win.compact_window
         engine = UnifiedEngine(self.config)
         engine._media_provider = mock.MagicMock()
         engine._media_provider.get_thumbnail.return_value = None
@@ -220,16 +210,15 @@ class TestMainWindowEngineControl(unittest.TestCase):
         engine.media_detector.decision = engine.media_detector.last_confirmed = "mirror"
         engine.media_detector.state = "audio_idle"
         self.win.engine_ctrl._engine = engine
-        tab._display_on = tab._media_on = tab._is_running = True
+        tab.display_enabled = tab.media_enabled = tab.is_running = True
 
-        with mock.patch.object(tab.section_mirror, "update_current_source") as shown:
-            tab._update_media_thumbnail()
-            shown.assert_called_once_with("mirror", "audio_idle")
-        self.assertEqual(bridge._get_current_media_decision(), "mirror")
-        with mock.patch.object(bridge._compact, "isVisible", return_value=True):
-            bridge._update_media_card()
+        with mock.patch.object(compact, "isVisible", return_value=True):
+            tab.update_media()
+        for label in (tab.section_mirror.lbl_source, compact.lbl_source):
+            self.assertEqual(label.text(), "화면 사용 중 (소리 없음)")
+        self.assertEqual(compact.btn_source.text(), "앨범아트로")
 
-        tab._on_refresh_thumbnail_requested()
+        tab.refresh_media()
         self.assertEqual((engine.media_detector.state, engine.media_detector.decision),
                          ("phase1", "media"))
 
@@ -237,6 +226,7 @@ class TestMainWindowEngineControl(unittest.TestCase):
             self.win.engine_ctrl._engine = UnifiedEngine(self.config)
 
         with mock.patch.object(self.win.engine_ctrl, "start_engine", start_new_engine):
+            tab.audio_enabled = False
             tab._on_audio_toggled(True)
         self.assertIsNot(self.win.engine_ctrl.engine, engine)
         self.assertEqual(self.win.engine_ctrl.engine.media_detector.last_confirmed, "mirror")
@@ -244,10 +234,91 @@ class TestMainWindowEngineControl(unittest.TestCase):
 
 
 # ══════════════════════════════════════════════════════════════════
-#  옵션 탭 레이아웃
+#  조명 화면
 # ══════════════════════════════════════════════════════════════════
 
-class TestOptionsTabLayout(unittest.TestCase):
+class TestLightingPage(unittest.TestCase):
+    def setUp(self):
+        from ui.tab_control import ControlTab
+        self.config = copy.deepcopy(DEFAULT_CONFIG)
+        self.config["options"].update(default_display_enabled=True, default_audio_enabled=True)
+        self.config["mirror"]["color_effect"] = "flowing"
+        self.config["options"]["audio_state"]["sub_mode"] = "flowing"
+        patcher = mock.patch("ui.tab_control.HAS_AUDIO", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tab = ControlTab(self.config)
+
+    def test_flowing_mode_survives_a_restart(self):
+        self.assertEqual(self.tab.section_audio.mode, "flowing")
+
+    def test_preset_without_screen_keeps_its_own_screen_effect(self):
+        from core.preset import collect_preset_data
+        data = {**collect_preset_data(self.tab), "display_enabled": False, "media_color_enabled": False,
+                "audio_mode": "wave", "mirror_color_effect": "flowing"}
+        self.tab._apply_preset(data)
+        self.assertEqual(collect_preset_data(self.tab), data)
+
+    def test_leaving_flowing_changes_both_sections(self):
+        self.tab.set_audio_mode("wave")
+        self.assertEqual(self.tab.section_mirror.effects.effect(), "static")
+        self.tab.set_mirror_effect("flowing")
+        self.assertEqual(self.tab.section_audio.mode, "flowing")
+
+
+class TestMiniWindow(unittest.TestCase):
+    def setUp(self):
+        from ui.main_window import MainWindow
+        self.win = MainWindow(copy.deepcopy(DEFAULT_CONFIG))
+        self.addCleanup(self.win._shutdown)
+        self.tab, self.mini = self.win.tab_control, self.win.compact_window
+        self.mini.show()
+
+    def _choose(self, combo, data):
+        index = combo.findData(data)
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+
+    def test_changes_go_both_ways(self):
+        self.mini.toggle_display.setChecked(True)
+        self.assertTrue(self.tab.display_enabled)
+        self._choose(self.mini.combo_mirror_effect, "gradient_ccw")
+        self.assertEqual(self.tab.section_mirror.effects.effect(), "gradient_ccw")
+        self.mini.slider_brightness.setValue(40)
+        self.assertEqual(self.tab.slider_master_brightness.value(), 40)
+
+        self.tab.slider_master_brightness.setValue(70)
+        self.tab.toggle_display.setChecked(False)
+        self.tab.section_color.choose_color((255, 30, 0))
+        self.assertEqual(self.mini.slider_brightness.value(), 70)
+        self.assertFalse(self.mini.toggle_display.isChecked())
+        self.assertEqual(self.mini.combo_color.currentText(), "빨강")
+
+
+# ══════════════════════════════════════════════════════════════════
+#  색상 보정 화면
+# ══════════════════════════════════════════════════════════════════
+
+class TestColorPage(unittest.TestCase):
+    def test_values_are_written_only_by_saving(self):
+        from ui.tab_color import ColorTab
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        tab, saved = ColorTab(config), mock.Mock()
+        tab.saved.connect(saved)
+        self.assertFalse(tab.btn_save.isEnabled())
+        tab._sliders["wb_r"].setValue(0.75)
+        self.assertEqual(config["color"], DEFAULT_CONFIG["color"])
+        tab.btn_save.click()
+        self.assertEqual(config["color"], {**DEFAULT_CONFIG["color"], "wb_r": 0.75})
+        saved.assert_called_once_with()
+        self.assertFalse(tab.btn_save.isEnabled())
+
+
+# ══════════════════════════════════════════════════════════════════
+#  옵션 화면
+# ══════════════════════════════════════════════════════════════════
+
+class TestOptionsPage(unittest.TestCase):
     def setUp(self):
         from styles import load_theme
         from ui.main_window import MainWindow
@@ -255,77 +326,79 @@ class TestOptionsTabLayout(unittest.TestCase):
         self.addCleanup(_app.setStyleSheet, "")
         self.config = copy.deepcopy(DEFAULT_CONFIG)
         self.win = MainWindow(self.config)
+        self.addCleanup(self.win._shutdown)
         self.tab = self.win.tab_options
-        self.fields = [
-            self.tab.edit_toggle, self.tab.edit_bright_up, self.tab.edit_bright_down,
-            self.tab.edit_audio_cycle, self.tab.edit_compact_view,
-        ]
-
-    def tearDown(self):
-        self.win.tray.cleanup()
-        self.win.tray.hide()
-        self.win.close()
+        self.fields = list(self.tab.hotkey_edits.values())
 
     def test_hotkey_rows_do_not_overlap_in_smallest_window(self):
         self.win.tray.hotkey_errors = [f"f{n}: macOS에서 쓸 수 없는 키" for n in range(20, 25)]
         self.win.resize(self.win.minimumSize())
-        self.win.tabs.setCurrentWidget(self.tab)
+        self.win.show_page(self.tab)
         self.win.show()
         _app.processEvents()
         self.assertTrue(self.tab.lbl_hotkey_errors.isVisible())
         for upper, lower in zip(self.fields, self.fields[1:]):
             self.assertLess(upper.geometry().bottom(), lower.geometry().top())
 
-    def test_wheel_over_theme_combo_keeps_theme(self):
+    def test_wheel_over_a_slider_keeps_its_value(self):
         from PySide6.QtCore import QPoint, QPointF, Qt
         from PySide6.QtGui import QWheelEvent
-        combo = self.tab.combo_theme
-        pos = QPointF(combo.rect().center())
+        slider = self.tab.slider_fps.slider
+        pos = QPointF(slider.rect().center())
         event = QWheelEvent(
-            pos, QPointF(combo.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, -120),
+            pos, QPointF(slider.mapToGlobal(pos.toPoint())), QPoint(), QPoint(0, -120),
             Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
             Qt.ScrollPhase.NoScrollPhase, False)
-        _app.sendEvent(combo, event)
-        self.assertEqual(combo.currentData(), "light")
+        _app.sendEvent(slider, event)
+        self.assertEqual(slider.value(), DEFAULT_CONFIG["mirror"]["target_fps"])
 
     def test_reset_restores_default_hotkeys(self):
-        for field in self.fields:
-            field.setText("f13")
+        for key, field in self.tab.hotkey_edits.items():
+            field.set_hotkey("f13")
+            field.hotkey_changed.emit("f13")
+            self.assertEqual(self.config["options"][key], "f13")
         self.tab._reset_hotkeys()
-        defaults = DEFAULT_CONFIG["options"]
-        self.assertEqual([f.text() for f in self.fields], [
-            defaults["hotkey_toggle"], defaults["hotkey_bright_up"],
-            defaults["hotkey_bright_down"], defaults["hotkey_audio_cycle"],
-            defaults["hotkey_compact_view"],
-        ])
+        for key, field in self.tab.hotkey_edits.items():
+            self.assertEqual(field.hotkey, DEFAULT_CONFIG["options"][key])
+            self.assertEqual(self.config["options"][key], DEFAULT_CONFIG["options"][key])
+
+    def test_changes_are_saved_at_once(self):
+        from core.config import load_config
+        self.tab.toggle_lock_stop.setChecked(False)
+        self.tab.toggle_tray.setChecked(False)
+        options = load_config()["options"]
+        self.assertFalse(options["turn_off_on_lock"])
+        self.assertFalse(options["tray_enabled"])
+        self.assertFalse(options["minimize_to_tray"])
 
 
 # ══════════════════════════════════════════════════════════════════
-#  LED 설정 탭 — 시작 위치 / 감는 방향 저장
+#  LED 배치 화면
 # ══════════════════════════════════════════════════════════════════
 
-class TestSetupTabSave(unittest.TestCase):
+class TestSetupPage(unittest.TestCase):
     def setUp(self):
         from ui.tab_setup import SetupTab
-        for name in ("msg_info", "msg_warning"):
-            patcher = mock.patch(f"ui.tab_setup.{name}")
-            setattr(self, name, patcher.start())
-            self.addCleanup(patcher.stop)
+        patcher = mock.patch("ui.tab_setup.msg_warning")
+        self.msg_warning = patcher.start()
+        self.addCleanup(patcher.stop)
         self.config = copy.deepcopy(DEFAULT_CONFIG)
-        self.config["layout"]["n_wraps"] = 1
         self.tab = SetupTab(self.config)
 
     def _choose(self, start, direction):
-        self.tab.combo_start_pos.setCurrentText(start)
-        self.tab.combo_direction.setCurrentIndex(["cw", "ccw"].index(direction))
+        self.tab.combo_start.setCurrentIndex(self.tab.combo_start.findData(start))
+        self.tab.choice_direction.setCurrentIndex(["cw", "ccw"].index(direction))
 
     def _sides(self):
         return [s["side"] for s in self.config["layout"]["segments"]]
 
     def test_saving_applies_new_start_and_direction(self):
-        self._choose("우상", "ccw")
+        self._choose("tr", "ccw")
         self.tab._save()
+        layout = self.config["layout"]
         self.assertEqual(self._sides(), ["top", "left", "bottom", "right"])
+        self.assertEqual((layout["start_position"], layout["wrap_direction"]), ("우상", "ccw"))
+        self.assertEqual(layout["corners"], {"w1_tr": 74, "w1_tl": 56, "w1_bl": 37, "w1_br": 19, "w1_end": 0})
 
     def test_saving_only_the_led_count_keeps_segments(self):
         segments = [{"start": 74, "end": 0, "side": "top"}]
@@ -335,14 +408,42 @@ class TestSetupTabSave(unittest.TestCase):
         self.assertEqual(self.config["device"]["led_count"], 60)
         self.assertIs(self.config["layout"]["segments"], segments)
 
-    def test_missing_corner_blocks_saving_a_new_direction(self):
-        self.tab.corner_table.item(0, 2).setText("")
-        self._choose("우상", "ccw")
+    def test_missing_corner_blocks_saving(self):
+        self.tab.diagram.set_values([74, 56, None, 19, 0])
+        self._choose("tr", "ccw")
         self.tab._save()
         self.msg_warning.assert_called_once()
-        self.msg_info.assert_not_called()
-        self.assertNotIn("wrap_direction", self.config["layout"])
-        self.assertEqual(self._sides(), ["left", "top", "right", "bottom"])
+        self.assertEqual(self.config, DEFAULT_CONFIG)
+
+    def test_numbers_must_run_in_one_direction(self):
+        self.tab.diagram.set_values([74, 56, 60, 19, 0])
+        self.tab._save()
+        self.msg_warning.assert_called_once()
+        self.assertEqual(self.config, DEFAULT_CONFIG)
+
+    def test_wrap_count_keeps_the_entered_numbers(self):
+        self.tab.spin_wraps.setValue(2)
+        self.assertEqual(self.tab.diagram.values(), [74, 56, 37, 19, None, None, None, None, 0])
+        self.tab.diagram.set_values([74, 66, 52, 44, 29, 21, 8, 0, 0])
+        self.tab._save()
+        corners = self.config["layout"]["corners"]
+        self.assertEqual((corners["w1_end"], corners["w2_bl"], corners["w2_end"]), (29, 29, 0))
+        self.assertEqual(self._sides(), ["left", "top", "right", "bottom"] * 2)
+
+    def test_scan_fills_the_corners_in_order(self):
+        self.tab.diagram.set_values([None] * 5)
+        self.tab.dm = mock.Mock(is_connected=True, owner="setup_tab")
+        self.tab._start_scan(paused=True)
+        self.addCleanup(self.tab.scan_thread.wait)
+        for led in (74, 56):
+            self.tab.spin_current_led.setValue(led)
+            self.tab._mark_corner()
+        self.tab._stop_scan()
+        self.tab.scan_thread.wait()
+        self.assertEqual(self.tab.diagram.values(), [74, 56, None, None, None])
+        _app.processEvents()
+        self.assertFalse(self.tab._scan_idle.isHidden())
+        self.tab.dm.device.turn_off.assert_called_once()
 
 
 if __name__ == "__main__":

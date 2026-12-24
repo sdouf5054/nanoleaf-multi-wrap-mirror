@@ -1,28 +1,19 @@
-"""색상 보정 탭 — 화이트밸런스, 감마, 채널 믹싱 + 실시간 LED 프리뷰 (PySide6)
+"""Color page: calibrates the LED colours with test colours shown on the strip.
 
-[ADR-040] 공통 레이아웃 상수 적용 — 다른 탭과 여백 통일.
+ColorTab(config, device_manager)
+    Signals: request_mirror_stop() before it takes the USB device, saved()
 
-[Refactor] DeviceOwnerMixin 적용
-- _toggle_connection, _set_connected_ui, _set_disconnected_ui,
-  _on_force_released, force_disconnect, cleanup 중복 제거
-- _DEVICE_OWNER = "color_tab"
-
-[QSS 테마] 인라인 setStyleSheet → objectName 기반으로 전환.
-  - conn_label: objectName="connLabel" + device_owner의 property 방식
-  - preview_input: 초기 스타일 제거 → QSS QFrame 전역
-  - 테스트 색상 버튼 / preview_output: 동적 RGB → 인라인 유지
+Side effects: lights the LEDs while connected; saving writes config["color"] to config.json.
 """
 
 import numpy as np
-from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGroupBox, QLabel,
-    QPushButton, QSlider, QGridLayout, QFrame, QMessageBox, QScrollArea,
-)
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QButtonGroup, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from core.config import save_config
+from core.color_correction import ColorCorrection
+from core.config import DEFAULT_CONFIG, save_config
 from ui.mixins.device_owner import DeviceOwnerMixin
-from ui.dialogs import msg_info
+from ui.widgets.form import Card, SliderRow, button, hint, page_footer, scroll_page, set_property, set_role
 
 TEST_COLORS = [
     ("흰색", 255, 255, 255), ("빨강", 255, 0, 0), ("초록", 0, 255, 0),
@@ -30,220 +21,167 @@ TEST_COLORS = [
     ("마젠타", 255, 0, 255), ("연두", 128, 255, 0), ("주황", 255, 128, 0),
     ("따뜻한 백", 255, 220, 180),
 ]
-
-_GROUP_MARGINS = (6, 6, 6, 6)
-_GROUP_SPACING = 6
+_CHANNELS = [("r", "빨강"), ("g", "초록"), ("b", "파랑")]
 
 
-class ColorSliderRow(QWidget):
-    def __init__(self, label, min_val, max_val, default, decimals=2, parent=None):
-        super().__init__(parent)
-        self.decimals = decimals
-        self.scale = 10 ** decimals
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        self.label = QLabel(label)
-        self.label.setMinimumWidth(80)
-        layout.addWidget(self.label)
-        self.slider = QSlider(Qt.Orientation.Horizontal)
-        self.slider.setRange(int(min_val * self.scale), int(max_val * self.scale))
-        self.slider.setValue(int(default * self.scale))
-        self.slider.valueChanged.connect(self._on_changed)
-        layout.addWidget(self.slider)
-        self.value_label = QLabel(f"{default:.{decimals}f}")
-        self.value_label.setMinimumWidth(50)
-        self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        layout.addWidget(self.value_label)
-
-    def _on_changed(self, val):
-        self.value_label.setText(f"{val / self.scale:.{self.decimals}f}")
-
-    def value(self):
-        return self.slider.value() / self.scale
-
-    def setValue(self, v):
-        self.slider.setValue(int(v * self.scale))
+def _text_color(rgb):
+    return "#000000" if rgb[0] * 0.3 + rgb[1] * 0.6 + rgb[2] * 0.1 > 110 else "#ffffff"
 
 
 class ColorTab(DeviceOwnerMixin, QWidget):
-    """색상 보정 탭."""
-
     _DEVICE_OWNER = "color_tab"
     request_mirror_stop = Signal()
+    saved = Signal()
 
     def __init__(self, config, device_manager=None, parent=None):
-        QWidget.__init__(self, parent)
+        super().__init__(parent)
         self.config = config
-        self.color_cfg = config["color"]
-        self._current_test_rgb = (255, 255, 255)
-
+        self._test_rgb = TEST_COLORS[0][1:]
         self._init_device_owner(device_manager)
         self._build_ui()
+        self._load(config["color"])
 
     def _build_ui(self):
-        scroll = QScrollArea(self)
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        container = QWidget()
-        layout = QVBoxLayout(container)
-        layout.setSpacing(8)
-        layout.setContentsMargins(10, 6, 10, 6)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        outer.addWidget(scroll)
-        scroll.setWidget(container)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(0, 0, 0, 0)
+        root.setSpacing(0)
+        content = QWidget()
+        columns = QHBoxLayout(content)
+        columns.setContentsMargins(16, 16, 16, 16)
+        columns.setSpacing(12)
+        left, right = QVBoxLayout(), QVBoxLayout()
+        for column in (left, right):
+            column.setSpacing(12)
+            columns.addLayout(column, 1)
 
-        # 연결 상태
-        conn_layout = QHBoxLayout()
-        self.btn_connect = QPushButton("LED 연결")
-        self.btn_connect.clicked.connect(self._toggle_connection)
-        conn_layout.addWidget(self.btn_connect)
-        self.conn_label = QLabel("연결 안 됨")
-        self.conn_label.setObjectName("connLabel")
-        from ui.mixins.device_owner import _set_property
-        _set_property(self.conn_label, "connState", "disconnected")
-        conn_layout.addWidget(self.conn_label)
-        conn_layout.addStretch()
-        layout.addLayout(conn_layout)
+        left.addWidget(self._build_connection_card())
+        left.addWidget(self._build_test_card())
+        left.addStretch()
 
-        # 화이트밸런스
-        wb_group = QGroupBox("화이트밸런스")
-        wb_layout = QVBoxLayout(wb_group)
-        wb_layout.setSpacing(_GROUP_SPACING)
-        wb_layout.setContentsMargins(*_GROUP_MARGINS)
-        self.wb_r = ColorSliderRow("Red", 0.5, 1.5, self.color_cfg["wb_r"])
-        self.wb_g = ColorSliderRow("Green", 0.5, 1.5, self.color_cfg["wb_g"])
-        self.wb_b = ColorSliderRow("Blue", 0.5, 1.5, self.color_cfg["wb_b"])
-        for s in (self.wb_r, self.wb_g, self.wb_b):
-            wb_layout.addWidget(s)
-            s.slider.valueChanged.connect(self._on_value_changed)
-        layout.addWidget(wb_group)
+        self._sliders = {}
+        for title, prefix, low, high in (("화이트밸런스", "wb", 0.5, 1.5), ("감마", "gamma", 0.5, 3.0)):
+            card = Card(title)
+            for channel, name in _CHANNELS:
+                self._add_slider(card, f"{prefix}_{channel}", name, low, high)
+            right.addWidget(card)
+        card = Card("채널 섞기", "노랑이 초록빛으로 보일 때 올리세요")
+        self._add_slider(card, "green_red_bleed", "초록 → 빨강", 0.0, 1.5)
+        right.addWidget(card)
+        right.addStretch()
+        root.addWidget(scroll_page(content), 1)
 
-        # 감마
-        gamma_group = QGroupBox("감마")
-        gamma_layout = QVBoxLayout(gamma_group)
-        gamma_layout.setSpacing(_GROUP_SPACING)
-        gamma_layout.setContentsMargins(*_GROUP_MARGINS)
-        self.gamma_r = ColorSliderRow("Red", 0.5, 3.0, self.color_cfg["gamma_r"])
-        self.gamma_g = ColorSliderRow("Green", 0.5, 3.0, self.color_cfg["gamma_g"])
-        self.gamma_b = ColorSliderRow("Blue", 0.5, 3.0, self.color_cfg["gamma_b"])
-        for s in (self.gamma_r, self.gamma_g, self.gamma_b):
-            gamma_layout.addWidget(s)
-            s.slider.valueChanged.connect(self._on_value_changed)
-        layout.addWidget(gamma_group)
+        self.btn_save = button("저장", "primary", self._save)
+        footer, self.lbl_state = page_footer(button("기본값으로", on_click=self._reset_defaults), self.btn_save)
+        root.addWidget(footer)
 
-        # 채널 믹싱
-        mix_group = QGroupBox("채널 믹싱 (비선형)")
-        mix_layout = QVBoxLayout(mix_group)
-        mix_layout.setSpacing(_GROUP_SPACING)
-        mix_layout.setContentsMargins(*_GROUP_MARGINS)
-        self.bleed = ColorSliderRow("Green→Red", 0.0, 1.5, self.color_cfg["green_red_bleed"])
-        self.bleed.slider.valueChanged.connect(self._on_value_changed)
-        mix_layout.addWidget(self.bleed)
-        layout.addWidget(mix_group)
+    def _build_connection_card(self):
+        card = Card()
+        row = QHBoxLayout()
+        lines = QVBoxLayout()
+        lines.setSpacing(1)
+        self.lbl_connection = set_role(QLabel(), "strong")
+        lines.addWidget(self.lbl_connection)
+        lines.addWidget(hint("연결하면 고른 색이 LED에 바로 보입니다"))
+        row.addLayout(lines, 1)
+        self.btn_off = button("LED 끄기", on_click=self._turn_off_leds)
+        row.addWidget(self.btn_off)
+        self.btn_connect = button("LED 연결", "primary", self._toggle_connection)
+        row.addWidget(self.btn_connect)
+        card.body.addLayout(row)
+        self._show_connection(False)
+        return card
 
-        # 테스트 색상
-        test_group = QGroupBox("테스트 색상 (클릭하여 LED에 전송)")
-        test_layout = QGridLayout(test_group)
-        test_layout.setContentsMargins(*_GROUP_MARGINS)
-        for i, (name, r, g, b) in enumerate(TEST_COLORS):
-            btn = QPushButton(name)
-            btn.setMinimumHeight(32)
-            tc = "#000" if (r + g + b) > 380 else "#fff"
-            # ★ 동적 RGB — 인라인 유지
-            btn.setStyleSheet(f"background-color:rgb({r},{g},{b});color:{tc};font-weight:bold;border-radius:4px;")
-            btn.clicked.connect(lambda checked, rgb=(r, g, b): self._send_test_color(*rgb))
-            test_layout.addWidget(btn, i // 5, i % 5)
-        layout.addWidget(test_group)
+    def _build_test_card(self):
+        card = Card("테스트 색")
+        grid = QGridLayout()
+        grid.setSpacing(6)
+        self._swatches = QButtonGroup(self)
+        for i, (name, *rgb) in enumerate(TEST_COLORS):
+            swatch = button("", "swatch")
+            swatch.setCheckable(True)
+            swatch.setMinimumSize(40, 34)
+            swatch.setToolTip(name)
+            swatch.setAccessibleName(name)
+            swatch.setStyleSheet("QPushButton {{ background: rgb({},{},{}); }}".format(*rgb))
+            swatch.clicked.connect(lambda _checked, value=tuple(rgb): self._choose_test_color(value))
+            self._swatches.addButton(swatch, i)
+            grid.addWidget(swatch, i // 5, i % 5)
+        self._swatches.button(0).setChecked(True)
+        card.body.addLayout(grid)
 
-        # 미리보기
-        preview_layout = QHBoxLayout()
-        preview_layout.addWidget(QLabel("입력:"))
-        self.preview_input = QFrame()
-        self.preview_input.setFixedSize(40, 40)
-        # ★ 초기 스타일: 동적으로 바뀌므로 인라인 유지
-        self.preview_input.setStyleSheet("background-color:white;border:1px solid #ccc;")
-        preview_layout.addWidget(self.preview_input)
-        preview_layout.addWidget(QLabel("→ 보정 후:"))
-        self.preview_output = QFrame()
-        self.preview_output.setFixedSize(40, 40)
-        self.preview_output.setStyleSheet("background-color:white;border:1px solid #ccc;")
-        preview_layout.addWidget(self.preview_output)
-        self.preview_label = QLabel("")
-        preview_layout.addWidget(self.preview_label)
-        preview_layout.addStretch()
-        layout.addLayout(preview_layout)
+        pair = QHBoxLayout()
+        pair.setSpacing(0)
+        self._lbl_original, self._lbl_sent = QLabel(), QLabel()
+        for label in (self._lbl_original, self._lbl_sent):
+            label.setFixedHeight(76)
+            label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBottom)
+            pair.addWidget(label, 1)
+        card.body.addLayout(pair)
+        return card
 
-        layout.addStretch()
+    def _add_slider(self, card, key, name, low, high):
+        row = SliderRow(name, low, high, low, "{:.2f}", scale=100)
+        row.valueChanged.connect(lambda _value: self._on_value_changed())
+        self._sliders[key] = row
+        card.body.addWidget(row)
 
-        # 버튼
-        btn_layout = QHBoxLayout()
+    # ── Values ──
 
-        btn_off = QPushButton("LED 끄기")
-        btn_off.clicked.connect(self._turn_off_leds)
-        btn_layout.addWidget(btn_off)
+    def _values(self):
+        return {key: row.value() for key, row in self._sliders.items()}
 
-        btn_reset = QPushButton("↩ 기본값 복원")
-        btn_reset.clicked.connect(self._reset_defaults)
-        btn_layout.addWidget(btn_reset)
+    def _load(self, values):
+        for key, row in self._sliders.items():
+            row.set_silently(values[key])
+        self._on_value_changed()
 
-        btn_save = QPushButton("보정값 저장")
-        btn_save.clicked.connect(self._save)
-        btn_layout.addWidget(btn_save)
-
-        layout.addLayout(btn_layout)
-
-    # ── 색상 보정 로직 ──
-
-    def _apply_correction(self, r, g, b):
-        rgb = np.array([[r, g, b]], dtype=np.float32)
-        norm = rgb / 255.0
-        norm[0, 0] = np.power(norm[0, 0], self.gamma_r.value())
-        norm[0, 1] = np.power(norm[0, 1], self.gamma_g.value())
-        norm[0, 2] = np.power(norm[0, 2], self.gamma_b.value())
-        rgb = norm * 255.0
-        R, G = rgb[0, 0], rgb[0, 1]
-        R_add = max(0, G - R) * self.bleed.value()
-        rgb[0, 0] = R + R_add
-        rgb[0, 0] *= self.wb_r.value()
-        rgb[0, 1] *= self.wb_g.value()
-        rgb[0, 2] *= self.wb_b.value()
-        rgb = np.clip(rgb, 0, 255)
-        return int(rgb[0, 0]), int(rgb[0, 1]), int(rgb[0, 2])
-
-    def _send_test_color(self, r, g, b):
-        self._current_test_rgb = (r, g, b)
-        # ★ 동적 RGB — 인라인 유지
-        self.preview_input.setStyleSheet(f"background-color:rgb({r},{g},{b});border:1px solid #ccc;")
-        cr, cg, cb = self._apply_correction(r, g, b)
-        self.preview_output.setStyleSheet(f"background-color:rgb({cr},{cg},{cb});border:1px solid #ccc;")
-        self.preview_label.setText(f"({r},{g},{b}) → ({cr},{cg},{cb})")
-        if self.dm and self.dm.is_connected and self.dm.owner == self._DEVICE_OWNER:
-            self.dm.device.set_all_color(cr, cg, cb)
-
-    def _on_value_changed(self, _=None):
-        r, g, b = self._current_test_rgb
-        self._send_test_color(r, g, b)
-
-    def _save(self):
-        self.color_cfg["wb_r"] = self.wb_r.value()
-        self.color_cfg["wb_g"] = self.wb_g.value()
-        self.color_cfg["wb_b"] = self.wb_b.value()
-        self.color_cfg["gamma_r"] = self.gamma_r.value()
-        self.color_cfg["gamma_g"] = self.gamma_g.value()
-        self.color_cfg["gamma_b"] = self.gamma_b.value()
-        self.color_cfg["green_red_bleed"] = self.bleed.value()
-        save_config(self.config)
-        msg_info(self, "저장", "색상 설정이 저장되었습니다.")
+    def _on_value_changed(self):
+        self._show_test_color()
+        saved = self.config["color"]
+        changed = any(round(saved[key], 2) != value for key, value in self._values().items())
+        self.btn_save.setEnabled(changed)
+        self.lbl_state.setText("저장하지 않은 변경이 있습니다" if changed else "모두 저장됨")
 
     def _reset_defaults(self):
-        self.wb_r.setValue(1.00); self.wb_g.setValue(0.86); self.wb_b.setValue(0.67)
-        self.gamma_r.setValue(1.00); self.gamma_g.setValue(1.00); self.gamma_b.setValue(1.00)
-        self.bleed.setValue(0.60)
+        self._load(DEFAULT_CONFIG["color"])
+
+    def _save(self):
+        self.config["color"].update(self._values())
+        save_config(self.config)
+        self._on_value_changed()
+        self.saved.emit()
+
+    # ── LEDs ──
+
+    def _choose_test_color(self, rgb):
+        self._test_rgb = rgb
+        self._show_test_color()
+
+    def _show_test_color(self):
+        leds = np.array([self._test_rgb], dtype=np.float32)
+        sent = tuple(int(v) for v in np.clip(ColorCorrection(self._values()).apply(leds)[0], 0, 255))
+        for label, text, rgb, corners in (
+                (self._lbl_original, "원래 색", self._test_rgb, "left"),
+                (self._lbl_sent, "LED로 보내는 색\n{}, {}, {}".format(*sent), sent, "right")):
+            label.setText(text)
+            label.setStyleSheet(
+                "background: rgb({},{},{});".format(*rgb) +
+                f"color: {_text_color(rgb)}; padding: 8px; font-size: 12px;"
+                f"border-top-{corners}-radius: 7px; border-bottom-{corners}-radius: 7px;")
+        if self.owns_device:
+            self.dm.device.set_all_color(*sent)
 
     def _turn_off_leds(self):
-        if self.dm and self.dm.is_connected and self.dm.owner == self._DEVICE_OWNER:
+        if self.owns_device:
             self.dm.device.turn_off()
+
+    def _show_connection(self, connected):
+        self.lbl_connection.setText("LED가 연결됨" if connected else "LED가 연결되지 않음")
+        self.btn_connect.setText("연결 해제" if connected else "LED 연결")
+        set_property(self.btn_connect, "kind", "" if connected else "primary")
+        self.btn_off.setVisible(connected)
+        if connected:
+            self._show_test_color()
 
     def cleanup(self):
         self._device_cleanup()

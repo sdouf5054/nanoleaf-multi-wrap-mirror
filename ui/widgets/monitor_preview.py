@@ -1,131 +1,167 @@
-"""모니터 LED 프리뷰 위젯.
+"""Picture of the monitor with the LEDs glowing on the wall behind it.
 
-[QSS 테마] paintEvent 색상을 palette에서 읽도록 전환.
-  - 모니터 배경: preview_monitor_bg
-  - LED 미할당 색: preview_led_off
-  - LED 테두리: preview_led_border
+MonitorPreview(config)
+    set_colors(colors): (n_leds, 3) RGB 0-255, one colour for all LEDs, or None for LEDs that are off
+    set_text(title, detail): shown on the monitor
+    reload(): reads the layout from config again; also happens each time the widget is shown
 """
 
 import numpy as np
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
 from PySide6.QtWidgets import QWidget
-from PySide6.QtGui import QPainter, QColor, QBrush
-from PySide6.QtCore import Qt
 
 from core.layout import get_led_positions
-from styles.palette import current as _pal_current
+
+# The wall is dark in both themes, because light on a bright wall would not be visible
+_WALL = (12, 15, 14)
+_MONITOR, _MONITOR_EDGE = QColor("#161b1a"), QColor("#343d3a")
+_LED_OFF = QColor("#2e3432")
+_TITLE, _DETAIL = QColor("#eef3f0"), QColor("#a9b5b0")
+
+_GLOW_CELL = 6       # pixels per cell of the glow image; it is blurred when scaled up
+_GLOW_GAIN = 0.55
 
 
 class MonitorPreview(QWidget):
     def __init__(self, config, parent=None):
         super().__init__(parent)
         self._config = config
-        self._led_colors = None
-        self._zone_map = None
-        self._led_count = config["device"]["led_count"]
-        self._positions = None
-        self._sides = None
-        self.setMinimumHeight(220)
-        self.setMaximumHeight(360)
-        self.setMinimumWidth(400)
-        self._compute_positions()
+        self._colors = None
+        self._title = self._detail = ""
+        self._points = self._glow_weights = None
+        self.setMinimumSize(280, 130)
+        self.reload()
 
-    def _compute_positions(self):
-        lc = self._config["layout"]
-        mc = self._config.get("mirror", {})
-        sw = mc.get("grid_cols", 64) * 40
-        sh = mc.get("grid_rows", 32) * 40
-        pos, sides = get_led_positions(sw, sh, lc["segments"], self._led_count,
-                                        orientation=mc.get("orientation", "auto"),
-                                        portrait_rotation=mc.get("portrait_rotation", "cw"))
-        self._positions = np.zeros_like(pos)
-        if sw > 0: self._positions[:, 0] = pos[:, 0] / sw
-        if sh > 0: self._positions[:, 1] = pos[:, 1] / sh
-        self._sides = sides
-
-        self._wrap_index = np.zeros(self._led_count, dtype=np.int32)
-        sc = {}
-        for seg in lc["segments"]:
-            s, e, side = seg["start"], seg["end"], seg["side"]
-            n = abs(s - e)
-            if n == 0: continue
-            w = sc.get(side, 0)
-            sc[side] = w + 1
-            step = -1 if s > e else 1
-            for i in range(n):
-                idx = s + step * i
-                if 0 <= idx < self._led_count:
-                    self._wrap_index[idx] = w
+    def reload(self):
+        layout, mirror = self._config["layout"], self._config.get("mirror", {})
+        count = self._config["device"]["led_count"]
+        self._portrait = mirror.get("orientation") == "portrait"
+        # get_led_positions turns the segments itself when the orientation is portrait
+        positions, sides = get_led_positions(
+            1.0, 1.0, layout["segments"], count,
+            orientation=mirror.get("orientation", "auto"),
+            portrait_rotation=mirror.get("portrait_rotation", "cw"))
+        wraps, seen = {}, {}
+        for segment in layout["segments"]:
+            start, end = segment["start"], segment["end"]
+            if start == end:
+                continue
+            wrap = seen.get(segment["side"], 0)
+            seen[segment["side"]] = wrap + 1
+            step = 1 if end > start else -1
+            wraps.update(dict.fromkeys(range(start, end, step), wrap))
+        self._n_wraps = max(seen.values(), default=1)
+        self._leds = [(i, sides[i], float(positions[i][0]), float(positions[i][1]), wraps[i])
+                      for i in range(count) if i in wraps]
+        self._n_leds = count
+        self._place_leds()
+        self.update()
 
     def set_colors(self, colors):
-        if colors is not None and len(colors) > 0:
-            self._led_colors = np.clip(colors, 0, 255).astype(np.float32)
+        if colors is not None:
+            colors = np.clip(np.asarray(colors, dtype=np.float32), 0, 255)
+            if len(colors) == 1:
+                colors = np.repeat(colors, self._n_leds, axis=0)
+            if len(colors) < self._n_leds:
+                return
+        self._colors = colors
+        self.update()
+
+    def set_text(self, title, detail=""):
+        if (title, detail) != (self._title, self._detail):
+            self._title, self._detail = title, detail
             self.update()
 
-    def _get_led_color(self, li):
-        if self._led_colors is None:
-            return None  # ★ None → paintEvent에서 palette 참조
-        nc = len(self._led_colors)
-        if nc >= self._led_count:
-            c = self._led_colors[li]
-        elif self._zone_map is not None:
-            c = self._led_colors[self._zone_map[li] % nc]
-        elif nc == 1:
-            c = self._led_colors[0]
-        else:
-            return None
-        return (int(c[0]), int(c[1]), int(c[2]))
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.reload()
 
-    def paintEvent(self, event):
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._place_leds()
 
-        # ★ palette에서 색상 읽기 — 테마 전환 즉시 반영
-        pal = _pal_current()
-        monitor_bg = QColor(pal["preview_monitor_bg"])
-        led_off_color = QColor(pal["preview_led_off"])
-        led_border_color = QColor(pal["preview_led_border"])
+    def _place_leds(self):
+        width, height = self.width(), self.height()
+        gap = max(6.0, height * 0.042)
+        margin = gap * (self._n_wraps + 1.5)
+        aspect = 9 / 16 if self._portrait else 16 / 10
+        screen_h = min((width - 2 * margin) / aspect, height - 2 * margin, height * 0.62)
+        screen_w = screen_h * aspect
+        left, top = (width - screen_w) / 2, (height - screen_h) / 2
+        self._screen = QRectF(left, top, screen_w, screen_h)
 
-        w, h = self.width(), self.height()
-        ls, wg = 11, 19
-        lm = wg * 2 + 20
-        aw, ah = w - 2 * lm, h - 2 * lm
-        if aw < 40 or ah < 20:
-            p.end(); return
-        asp = 16.0 / 9.0
-        if aw / ah > asp:
-            mh = ah; mw = int(mh * asp)
-        else:
-            mw = aw; mh = int(mw / asp)
-        mx, my = (w - mw) // 2, (h - mh) // 2
+        points = np.empty((len(self._leds), 2), dtype=np.float32)
+        for row, (_, side, x, y, wrap) in enumerate(self._leds):
+            offset = gap * (self._n_wraps - wrap)
+            points[row] = (
+                {"left": left - offset, "right": left + screen_w + offset}.get(side, left + x * screen_w),
+                {"top": top - offset, "bottom": top + screen_h + offset}.get(side, top + y * screen_h))
+        self._points = points
 
-        # ★ 모니터 배경 — palette 참조
-        p.setPen(led_border_color)
-        p.setBrush(QBrush(monitor_bg))
-        p.drawRoundedRect(mx, my, mw, mh, 3, 3)
+        columns, rows = max(2, width // _GLOW_CELL), max(2, height // _GLOW_CELL)
+        cell_x = (np.arange(columns) + 0.5) * width / columns
+        cell_y = (np.arange(rows) + 0.5) * height / rows
+        cells = np.stack(np.meshgrid(cell_x, cell_y), axis=-1).reshape(-1, 1, 2)
+        distance = np.linalg.norm(cells - points[None], axis=2) / max(1.0, height * 0.3)
+        weights = np.clip(1 - distance, 0, None) ** 2
+        # Independent of how many LEDs share the space
+        weights *= _GLOW_GAIN / max(1e-6, np.percentile(weights.sum(axis=1), 95)) if len(points) else 1
+        self._glow_weights = weights.astype(np.float32)
+        self._glow_size = (columns, rows)
 
-        if self._positions is None:
-            p.end(); return
-        hl = ls // 2
-        for i in range(self._led_count):
-            nx, ny = self._positions[i]
-            side = self._sides[i]
-            wrap = self._wrap_index[i]
-            px, py = mx + nx * mw, my + ny * mh
-            d = wg * (2 - wrap)
-            if side == "top": py = my - d
-            elif side == "bottom": py = my + mh + d - ls
-            elif side == "left": px = mx - d
-            elif side == "right": px = mx + mw + d - ls
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        area = QRectF(self.rect())
+        outline = QPainterPath()
+        outline.addRoundedRect(area, 10, 10)
+        painter.setClipPath(outline)
+        painter.fillRect(area, QColor(*_WALL))
 
-            rgb = self._get_led_color(i)
-            if rgb is not None:
-                r, g, b = rgb
-                p.setBrush(QBrush(QColor(r, g, b)))
+        indices = [led[0] for led in self._leds]
+        lit = self._colors is not None and len(self._colors) >= self._n_leds
+        if lit and indices:
+            colors = self._colors[indices]
+            glow = np.clip(self._glow_weights @ colors + np.array(_WALL, dtype=np.float32), 0, 255)
+            columns, rows = self._glow_size
+            pixels = glow.astype(np.uint8).reshape(rows, columns, 3).tobytes()
+            painter.drawImage(area, QImage(pixels, columns, rows, 3 * columns, QImage.Format.Format_RGB888))
+
+        painter.setPen(_MONITOR_EDGE)
+        painter.setBrush(_MONITOR)
+        painter.drawRoundedRect(self._screen, 5, 5)
+
+        painter.setPen(Qt.PenStyle.NoPen)
+        size = min(7.0, max(3.5, self.height() * 0.017))
+        for row, (x, y) in enumerate(self._points):
+            if lit:
+                level = colors[row]
+                white = 0.25 * float(level.max()) / 255      # a lit LED looks whiter than its glow
+                r, g, b = (level + (255 - level) * white).astype(int)
+                painter.setBrush(QColor(int(r), int(g), int(b)))
             else:
-                # ★ LED 미할당 색 — palette 참조
-                p.setBrush(QBrush(led_off_color))
+                painter.setBrush(_LED_OFF)
+            painter.drawRoundedRect(QRectF(x - size / 2, y - size / 2, size, size), 1.5, 1.5)
 
-            # ★ LED 테두리 — palette 참조
-            p.setPen(led_border_color)
-            p.drawRoundedRect(int(px - hl), int(py - hl), ls, ls, 2, 2)
-        p.end()
+        self._paint_text(painter)
+        painter.end()
+
+    def _paint_text(self, painter):
+        font = self.font()
+        font.setPixelSize(15)
+        font.setBold(True)
+        painter.setFont(font)
+        room = self._screen.adjusted(8, 0, -8, 0)
+        middle = room.center().y()
+        painter.setPen(_TITLE)
+        title = painter.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, int(room.width()))
+        painter.drawText(QRectF(room.left(), middle - 22, room.width(), 22), Qt.AlignmentFlag.AlignCenter, title)
+        font.setPixelSize(12)
+        font.setBold(False)
+        painter.setFont(font)
+        painter.setPen(_DETAIL)
+        painter.drawText(QRectF(room.left(), middle + 1, room.width(), 34),
+                         Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
+                         self._detail)

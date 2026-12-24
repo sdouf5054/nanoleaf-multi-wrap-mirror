@@ -137,9 +137,9 @@ def preset_exists(name):
 
 def collect_preset_data(tab_control):
     data = {
-        "display_enabled": tab_control._display_on,
-        "audio_enabled": tab_control._audio_on,
-        "media_color_enabled": tab_control._media_on,
+        "display_enabled": tab_control.display_enabled,
+        "audio_enabled": tab_control.audio_enabled,
+        "media_color_enabled": tab_control.media_enabled,
         "master_brightness": tab_control.slider_master_brightness.value(),
     }
 

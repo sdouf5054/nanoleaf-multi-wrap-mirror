@@ -555,12 +555,12 @@ class TestHotkeys(unittest.TestCase):
     def test_captured_text_uses_mac_modifiers_and_key_position(self):
         from PySide6.QtCore import QEvent, Qt
         from PySide6.QtGui import QKeyEvent
-        from ui.tab_options import _qt_key_to_str
+        from ui.widgets.hotkey_edit import hotkey_from_event
         mods = Qt.KeyboardModifier
         # Control+Command+O while Korean input is active
         event = QKeyEvent(QEvent.Type.KeyPress, 0x3150,
                           mods.MetaModifier | mods.ControlModifier, 0, 0x1F, 0, "ㅐ")
-        self.assertEqual(_qt_key_to_str(event), "ctrl+cmd+o")
+        self.assertEqual(hotkey_from_event(event), "ctrl+cmd+o")
 
 
 @unittest.skipUnless(IS_MACOS, "macOS 전용")
@@ -775,15 +775,12 @@ class TestWindowSession(unittest.TestCase):
             cleanup.assert_called_once()
         self.win.engine_ctrl.cleanup.assert_called_once()
 
-    def test_saving_with_hotkeys_off_keeps_tray_menu(self):
+    def test_turning_hotkeys_off_keeps_tray_menu(self):
         tray, options = self.win.tray, self.win.tab_options
-        with mock.patch("ui.tab_options.msg_info"):
-            options.chk_hotkey.setChecked(False)
-            options._save()
-            self.assertEqual(tray._hotkey_handles, [])
-            self.assertIsNotNone(tray.contextMenu())
-            options.chk_hotkey.setChecked(True)
-            options._save()
+        options.toggle_hotkeys.setChecked(False)
+        self.assertEqual(tray._hotkey_handles, [])
+        self.assertIsNotNone(tray.contextMenu())
+        options.toggle_hotkeys.setChecked(True)
         self.assertEqual(tray.hotkey_errors, [])
         self.assertTrue(tray._hotkey_handles)
 
@@ -807,11 +804,9 @@ class TestWindowSession(unittest.TestCase):
 
     def test_compact_window_does_not_block_quitting(self):
         from PySide6.QtGui import QCloseEvent
-        event, closed = QCloseEvent(), mock.Mock()
-        self.win.compact_window.close_requested.connect(closed)
+        event = QCloseEvent()
         self.win.compact_window.closeEvent(event)
         self.assertTrue(event.isAccepted())
-        closed.assert_called_once()
 
     def test_new_window_keeps_a_size_set_before_showing(self):
         self.assertFalse(self.win.testAttribute(Qt.WidgetAttribute.WA_WState_Created))
@@ -852,7 +847,7 @@ class TestMissingPermission(unittest.TestCase):
 
     def _start(self, display=True, audio=False):
         tab = self.win.tab_control
-        tab._display_on, tab._audio_on, tab._media_on = display, audio, False
+        tab.display_enabled, tab.audio_enabled, tab.media_enabled = display, audio, False
         self.win.start_engine()
         self.assertTrue(self.win.lbl_permission.isHidden())
         deadline = time.monotonic() + 5

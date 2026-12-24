@@ -207,7 +207,7 @@ class TestLayout(unittest.TestCase):
 
     def test_positions_follow_the_strip_for_every_start_and_direction(self):
         from core.layout import get_led_positions
-        from ui.tab_setup import _START_POSITIONS
+        from ui.widgets.corner_diagram import strip_order
         w, h = 1600, 900
         corner_xy = {"tl": (0, 0), "tr": (w, 0), "br": (w, h), "bl": (0, h)}
         # Screen corner that each physical corner becomes on a rotated monitor
@@ -217,11 +217,13 @@ class TestLayout(unittest.TestCase):
             "ccw": {"tl": "bl", "bl": "br", "br": "tr", "tr": "tl"},
         }
         bounds = [0, 8, 22, 30, 44, 52, 66, 74, 74]     # two wraps, the last side is empty
-        for start, directions in _START_POSITIONS.items():
-            for direction, info in directions.items():
+        for start in corner_xy:
+            for direction in ("cw", "ccw"):
+                corners, sides = strip_order(start, direction)
+                self.assertEqual(corners[0], start)
                 for numbers in (bounds, [74 - b for b in bounds]):
                     segments = [
-                        {"start": numbers[i], "end": numbers[i + 1], "side": info["sides"][i % 4]}
+                        {"start": numbers[i], "end": numbers[i + 1], "side": sides[i % 4]}
                         for i in range(8)
                     ]
                     for rotation, turned in rotations.items():
@@ -232,8 +234,8 @@ class TestLayout(unittest.TestCase):
                                 orientation="landscape" if rotation == "landscape" else "portrait",
                                 portrait_rotation=rotation)
                             for i, seg in enumerate(segments):
-                                x0, y0 = corner_xy[turned[info["corners"][i % 4]]]
-                                x1, y1 = corner_xy[turned[info["corners"][(i + 1) % 4]]]
+                                x0, y0 = corner_xy[turned[corners[i % 4]]]
+                                x1, y1 = corner_xy[turned[corners[(i + 1) % 4]]]
                                 n = abs(seg["end"] - seg["start"])
                                 step = 1 if seg["end"] > seg["start"] else -1
                                 for k in range(n):
