@@ -35,7 +35,7 @@ coll = COLLECT(exe, a.binaries, a.datas, name='NanoleafMirror')
 app = BUNDLE(
     coll,
     name='NanoleafMirror.app',
-    icon=os.path.join(PROJECT_ROOT, 'assets', 'icon.png'),
+    icon=os.path.join(PROJECT_ROOT, 'assets', 'icon_macos.png'),
     bundle_identifier='nanoleaf-multi-wrap-mirror',
     info_plist={
         'CFBundleDisplayName': 'Nanoleaf Mirror',

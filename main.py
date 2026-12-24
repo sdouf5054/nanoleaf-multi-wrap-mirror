@@ -144,8 +144,10 @@ def main():
     else:
         base_path = os.path.dirname(os.path.abspath(__file__))
 
-    icon_path = os.path.join(base_path, "assets", "icon.ico")
-    if os.path.exists(icon_path):
+    is_macos = sys.platform == "darwin"
+    icon_path = os.path.join(base_path, "assets", "icon_macos.png" if is_macos else "icon.ico")
+    # On macOS this replaces the Dock icon, which a bundled app already has
+    if os.path.exists(icon_path) and not (is_macos and getattr(sys, 'frozen', False)):
         app.setWindowIcon(QIcon(icon_path))
 
     # === 8) 기본 폰트 ===
