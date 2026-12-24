@@ -20,9 +20,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.flowing import (
     FlowBlob, FlowPalette, render_flowing,
-    _rgb_to_hsv, _hsv_to_rgb, _lerp_hsv, _smooth_step,
+    _smooth_step,
     FLOW_N_COLORS, FLOW_BASE_SPEED,
 )
+from core.hsv_utils import rgb_to_hsv, hsv_to_rgb, lerp_hsv
 
 
 def test_palette_init():
@@ -287,8 +288,8 @@ def test_hsv_roundtrip():
     """HSV ↔ RGB 왕복 변환 정확성."""
     for rgb_in in [[255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 64, 200]]:
         arr = np.array(rgb_in, dtype=np.float32)
-        h, s, v = _rgb_to_hsv(arr)
-        arr_out = _hsv_to_rgb(h, s, v)
+        h, s, v = rgb_to_hsv(arr)
+        arr_out = hsv_to_rgb(h, s, v)
         diff = np.abs(arr - arr_out).max()
         assert diff < 2, f"HSV roundtrip failed for {rgb_in}: diff={diff}"
 
@@ -300,7 +301,7 @@ def test_lerp_hsv():
     red = np.array([255, 0, 0], dtype=np.float32)
     blue = np.array([0, 0, 255], dtype=np.float32)
 
-    mid = _lerp_hsv(red, blue, 0.5)
+    mid = lerp_hsv(red, blue, 0.5)
     # 중간은 보라/마젠타 계열
     assert mid[0] > 50 or mid[2] > 50, f"Midpoint should be purple-ish: {mid}"
 

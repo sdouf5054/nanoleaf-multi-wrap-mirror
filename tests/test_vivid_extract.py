@@ -160,7 +160,7 @@ def test_808s_boost():
 
     # 보강
     per_led_boosted = per_led_original.copy()
-    per_led_boosted, n_boosted = boost_per_led_vivid(
+    per_led_boosted, n_boosted, _ = boost_per_led_vivid(
         grid_flat, weight_matrix, per_led_boosted,
         region_masks=region_masks,
         blend=0.5,
@@ -204,7 +204,7 @@ def test_jdilla_boost():
     print(f"  J Dilla 보강 전: mean_sat={original_sats.mean():.3f}, max_sat={original_sats.max():.3f}")
 
     per_led_boosted = per_led_original.copy()
-    per_led_boosted, n_boosted = boost_per_led_vivid(
+    per_led_boosted, n_boosted, _ = boost_per_led_vivid(
         grid_flat, weight_matrix, per_led_boosted,
         region_masks=region_masks,
         blend=0.5,
@@ -230,7 +230,7 @@ def test_all_low_sat():
     per_led = (weight_matrix @ grid_flat).copy()
 
     per_led_boosted = per_led.copy()
-    _, n_boosted = boost_per_led_vivid(
+    _, n_boosted, _ = boost_per_led_vivid(
         grid_flat, weight_matrix, per_led_boosted,
         blend=0.5,
     )
@@ -254,7 +254,7 @@ def test_all_high_sat():
     per_led = (weight_matrix @ grid_flat).copy()
 
     per_led_boosted = per_led.copy()
-    _, n_boosted = boost_per_led_vivid(
+    _, n_boosted, _ = boost_per_led_vivid(
         grid_flat, weight_matrix, per_led_boosted,
         blend=0.5,
     )
@@ -275,12 +275,11 @@ def test_fast_matches_normal():
     # 일반 버전
     result_normal = per_led.copy()
     boost_per_led_vivid(grid_flat, weight_matrix, result_normal,
-                        region_masks=region_masks, blend=0.5)
+                        region_masks=region_masks, blend=0.5, ambient_blend=0.0)
 
     # 벡터화 버전
-    result_fast = per_led.copy()
-    boost_per_led_vivid_fast(grid_flat, weight_matrix, result_fast,
-                             region_masks=region_masks, blend=0.5)
+    result_fast, _ = boost_per_led_vivid_fast(grid_flat, weight_matrix, per_led.copy(),
+                                              region_masks=region_masks, blend=0.5)
 
     # 완전히 동일하진 않지만 (amplify 순서 차이) 비슷해야 함
     diff = np.abs(result_normal - result_fast).max()
@@ -313,7 +312,7 @@ def test_blend_levels():
     # blend=0.0은 원본과 동일
     led_orig = per_led.copy()
     boost_per_led_vivid(grid_flat, weight_matrix, led_orig,
-                        region_masks=region_masks, blend=0.0)
+                        region_masks=region_masks, blend=0.0, ambient_blend=0.0)
     assert np.allclose(per_led, led_orig, atol=0.1), "blend=0 should be identity"
 
     # blend가 높을수록 채도가 높아져야 함

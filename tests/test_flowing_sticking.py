@@ -27,7 +27,7 @@ def test_scene_change_purple_to_white():
             p.tick(0.016, 0.0, 0.0, 0.0)
 
     # 보라가 지배적인지 확인
-    rgb = render_flowing(ct, p, 0.5, 1.0)
+    rgb = render_flowing(ct, p, 0.5, 1.0, min_brightness=1.0)
     avg_b = rgb[:, 2].mean()
     avg_r = rgb[:, 0].mean()
     print(f"  보라 안정화 후: R={avg_r:.0f} B={avg_b:.0f}")
@@ -45,7 +45,7 @@ def test_scene_change_purple_to_white():
             p.tick(0.016, 0.0, 0.0, 0.0)
 
     # 흰색이 되어야 함
-    rgb = render_flowing(ct, p, 0.5, 1.0)
+    rgb = render_flowing(ct, p, 0.5, 1.0, min_brightness=1.0)
     avg_r = rgb[:, 0].mean()
     avg_g = rgb[:, 1].mean()
     avg_b = rgb[:, 2].mean()

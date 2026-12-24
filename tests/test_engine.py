@@ -22,20 +22,13 @@ _app = QApplication.instance() or QApplication(sys.argv)
 # ══════════════════════════════════════════════════════════════════
 
 class TestEngineParams(unittest.TestCase):
-    def test_mirror_params_frozen(self):
-        from core.engine_params import MirrorParams
-        mp = MirrorParams(brightness=0.8, smoothing_factor=0.3)
-        self.assertEqual(mp.brightness, 0.8)
+    def test_engine_params_frozen(self):
+        from core.engine_params import EngineParams
+        ep = EngineParams(master_brightness=0.8, rainbow=False)
+        self.assertEqual(ep.brightness, 0.8)
+        self.assertFalse(ep.rainbow)
         with self.assertRaises(AttributeError):
-            mp.brightness = 0.5  # frozen=True
-
-    def test_audio_params_frozen(self):
-        from core.engine_params import AudioParams
-        ap = AudioParams(brightness=0.6, rainbow=False, base_color=(0, 255, 0))
-        self.assertEqual(ap.brightness, 0.6)
-        self.assertFalse(ap.rainbow)
-        with self.assertRaises(AttributeError):
-            ap.rainbow = True
+            ep.master_brightness = 0.5
 
     def test_layout_params_mutable(self):
         from core.engine_params import LayoutParams
@@ -45,19 +38,26 @@ class TestEngineParams(unittest.TestCase):
         lp.decay_radius = 0.5
         self.assertEqual(lp.decay_radius, 0.5)
 
-    def test_mirror_params_defaults(self):
-        from core.engine_params import MirrorParams
-        mp = MirrorParams()
-        self.assertEqual(mp.brightness, 1.0)
-        self.assertTrue(mp.smoothing_enabled)
-        self.assertEqual(mp.mirror_n_zones, -1)
+    def test_engine_params_defaults(self):
+        from core.engine_params import EngineParams
+        ep = EngineParams()
+        self.assertEqual(ep.brightness, 1.0)
+        self.assertTrue(ep.smoothing_enabled)
+        self.assertEqual(ep.n_zones, -1)
+        self.assertEqual(ep.audio_mode, "pulse")
+        self.assertTrue(ep.rainbow)
+        self.assertEqual(ep.zone_weights, (33, 33, 34))
 
-    def test_audio_params_defaults(self):
-        from core.engine_params import AudioParams
-        ap = AudioParams()
-        self.assertEqual(ap.audio_mode, "pulse")
-        self.assertTrue(ap.rainbow)
-        self.assertEqual(ap.zone_weights, (33, 33, 34))
+    def test_color_source(self):
+        from core.engine_params import EngineParams
+        for display, media, source in (
+            (False, False, "solid"), (False, True, "solid"),
+            (True, False, "screen"), (True, True, "media"),
+        ):
+            with self.subTest(display=display, media=media):
+                ep = EngineParams(display_enabled=display, media_color_enabled=media)
+                self.assertEqual(ep.color_source, source)
+                self.assertEqual(ep.use_media_frame, source == "media")
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -97,9 +97,9 @@ class TestBaseEngineStructure(unittest.TestCase):
 # ══════════════════════════════════════════════════════════════════
 
 class TestParamSwap(unittest.TestCase):
-    def test_swap_mirror_params(self):
+    def test_swap_params(self):
         from core.base_engine import BaseEngine
-        from core.engine_params import MirrorParams
+        from core.engine_params import EngineParams
         from core.config import DEFAULT_CONFIG
 
         class DummyEngine(BaseEngine):
@@ -108,35 +108,14 @@ class TestParamSwap(unittest.TestCase):
             def _run_loop(self): pass
 
         engine = DummyEngine(DEFAULT_CONFIG)
-        self.assertEqual(engine._current_mirror_params.brightness, 1.0)
-
-        new_params = MirrorParams(brightness=0.42)
-        engine.update_mirror_params(new_params)
-        # pending에 있지만 아직 current에 반영 안 됨
-        self.assertEqual(engine._current_mirror_params.brightness, 1.0)
+        original = engine._current_params
+        new_params = EngineParams(master_brightness=0.42)
+        engine.update_params(new_params)
+        self.assertIs(engine._current_params, original)
 
         engine._swap_params()
-        self.assertAlmostEqual(engine._current_mirror_params.brightness, 0.42)
-        # pending은 소비됨
-        self.assertIsNone(engine._pending_mirror_params)
-
-    def test_swap_audio_params(self):
-        from core.base_engine import BaseEngine
-        from core.engine_params import AudioParams
-        from core.config import DEFAULT_CONFIG
-
-        class DummyEngine(BaseEngine):
-            mode = "test"
-            def _init_mode_resources(self): pass
-            def _run_loop(self): pass
-
-        engine = DummyEngine(DEFAULT_CONFIG)
-        new_params = AudioParams(brightness=0.7, rainbow=False,
-                                 base_color=(0, 255, 0))
-        engine.update_audio_params(new_params)
-        engine._swap_params()
-        self.assertAlmostEqual(engine._current_audio_params.brightness, 0.7)
-        self.assertFalse(engine._current_audio_params.rainbow)
+        self.assertIs(engine._current_params, new_params)
+        self.assertIsNone(engine._pending_params)
 
     def test_swap_without_pending_is_noop(self):
         from core.base_engine import BaseEngine
@@ -148,9 +127,9 @@ class TestParamSwap(unittest.TestCase):
             def _run_loop(self): pass
 
         engine = DummyEngine(DEFAULT_CONFIG)
-        original = engine._current_mirror_params
+        original = engine._current_params
         engine._swap_params()
-        self.assertIs(engine._current_mirror_params, original)
+        self.assertIs(engine._current_params, original)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -176,36 +155,17 @@ class TestLayoutDirty(unittest.TestCase):
 
 
 # ══════════════════════════════════════════════════════════════════
-#  엔진 서브클래스 구조
+#  UnifiedEngine 구조
 # ══════════════════════════════════════════════════════════════════
 
-class TestEngineSubclasses(unittest.TestCase):
-    def test_mirror_engine_mode(self):
-        from core.engine_mirror import MirrorEngine
+class TestUnifiedEngine(unittest.TestCase):
+    def test_implements_the_base_engine_interface(self):
         from core.base_engine import BaseEngine
-        self.assertTrue(issubclass(MirrorEngine, BaseEngine))
-        self.assertEqual(MirrorEngine.mode, "mirror")
-
-    def test_audio_engine_mode(self):
-        from core.engine_audio_mode import AudioModeEngine
-        from core.base_engine import BaseEngine
-        self.assertTrue(issubclass(AudioModeEngine, BaseEngine))
-        self.assertEqual(AudioModeEngine.mode, "audio")
-
-    def test_hybrid_engine_mode(self):
-        from core.engine_hybrid_mode import HybridEngine
-        from core.base_engine import BaseEngine
-        self.assertTrue(issubclass(HybridEngine, BaseEngine))
-        self.assertEqual(HybridEngine.mode, "hybrid")
-
-    def test_all_subclasses_have_required_methods(self):
-        from core.engine_mirror import MirrorEngine
-        from core.engine_audio_mode import AudioModeEngine
-        from core.engine_hybrid_mode import HybridEngine
-        for cls in (MirrorEngine, AudioModeEngine, HybridEngine):
-            self.assertTrue(hasattr(cls, '_init_mode_resources'))
-            self.assertTrue(hasattr(cls, '_run_loop'))
-            self.assertTrue(hasattr(cls, '_cleanup_mode'))
+        from core.unified_engine import UnifiedEngine
+        self.assertTrue(issubclass(UnifiedEngine, BaseEngine))
+        self.assertEqual(UnifiedEngine.mode, "unified")
+        for name in ("_init_mode_resources", "_run_loop", "_cleanup_mode"):
+            self.assertIsNot(getattr(UnifiedEngine, name), getattr(BaseEngine, name))
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -250,16 +210,7 @@ class TestEngineController(unittest.TestCase):
         from core.config import DEFAULT_CONFIG
         ctrl = EngineController(DEFAULT_CONFIG)
         self.assertFalse(ctrl.is_running)
-        self.assertEqual(ctrl.current_mode, "mirror")
-
-    def test_engine_class_mapping(self):
-        from core.engine_controller import _ENGINE_CLASSES
-        from core.engine_mirror import MirrorEngine
-        from core.engine_audio_mode import AudioModeEngine
-        from core.engine_hybrid_mode import HybridEngine
-        self.assertIs(_ENGINE_CLASSES["mirror"], MirrorEngine)
-        self.assertIs(_ENGINE_CLASSES["audio"], AudioModeEngine)
-        self.assertIs(_ENGINE_CLASSES["hybrid"], HybridEngine)
+        self.assertEqual(ctrl.current_mode, "unified")
 
     def test_set_audio_device_index(self):
         from core.engine_controller import EngineController
@@ -293,11 +244,10 @@ class TestEngineController(unittest.TestCase):
     def test_param_passthrough_without_engine(self):
         """엔진 없을 때 파라미터 전달은 에러 없이 무시."""
         from core.engine_controller import EngineController
-        from core.engine_params import MirrorParams, AudioParams
+        from core.engine_params import EngineParams
         from core.config import DEFAULT_CONFIG
         ctrl = EngineController(DEFAULT_CONFIG)
-        ctrl.set_mirror_params(MirrorParams(brightness=0.5))
-        ctrl.set_audio_params(AudioParams(brightness=0.3))
+        ctrl.set_params(EngineParams(master_brightness=0.5))
         ctrl.update_layout_params(decay_radius=0.4)
         # 에러 없이 완료
 
