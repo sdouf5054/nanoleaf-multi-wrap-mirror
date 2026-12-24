@@ -78,6 +78,44 @@ class TestConfig(unittest.TestCase):
                 loaded = json.load(f)
             self.assertAlmostEqual(loaded["mirror"]["brightness"], 0.42)
 
+    def _load(self, saved):
+        from core.config import _config_path, load_config
+        with open(_config_path(), "w") as f:
+            json.dump(saved, f)
+        return load_config()
+
+    def test_load_converts_old_keys(self):
+        cfg = self._load({
+            "mirror": {"brightness": 0.3},
+            "options": {
+                "default_mode": "mirror",
+                "auto_start_mirror": True,
+                "audio_state": {"sub_mode": "spectrum"},
+                "hybrid_state": {"sub_mode": "wave", "zone_count": 4},
+            },
+        })
+        opts = cfg["options"]
+        self.assertEqual(cfg["mirror"]["master_brightness"], 0.3)
+        self.assertTrue(opts["auto_start_engine"])
+        self.assertTrue(opts["default_display_enabled"])
+        self.assertFalse(opts["default_audio_enabled"])
+        self.assertEqual(opts["audio_state"]["sub_mode"], "spectrum")
+        self.assertEqual(opts["audio_state"]["zone_count"], 4)
+        self.assertEqual(opts["audio_state"]["flowing_interval"], 30)
+        self.assertNotIn("auto_start_mirror", opts)
+
+    def test_load_prefers_new_keys(self):
+        cfg = self._load({
+            "mirror": {"brightness": 0.3, "master_brightness": 0.7},
+            "options": {"auto_start_mirror": True, "auto_start_engine": False},
+        })
+        self.assertEqual(cfg["mirror"]["master_brightness"], 0.7)
+        self.assertFalse(cfg["options"]["auto_start_engine"])
+
+    def test_load_incomplete_file_gets_defaults(self):
+        from core.config import DEFAULT_CONFIG
+        self.assertEqual(self._load({}), DEFAULT_CONFIG)
+
 
 # ══════════════════════════════════════════════════════════════════
 #  layout
@@ -326,6 +364,17 @@ class TestColorPipeline(unittest.TestCase):
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
         pipeline.update_brightness(0.5)
         self.assertAlmostEqual(pipeline.brightness, 0.5)
+
+    def test_brightness_recovers_from_zero(self):
+        from core.color import ColorPipeline
+        frame = np.full((480, 640, 3), 200, dtype=np.uint8)
+        pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
+        pipeline.update_brightness(0.0)
+        self.assertEqual(pipeline.process(frame)[1].max(), 0)
+        pipeline.update_brightness(0.5)
+
+        fresh = ColorPipeline(self.wm, self.color_cfg, {**self.mirror_cfg, "brightness": 0.5})
+        self.assertEqual(pipeline.process(frame)[0], fresh.process(frame)[0])
 
     def test_smoothing(self):
         from core.color import ColorPipeline

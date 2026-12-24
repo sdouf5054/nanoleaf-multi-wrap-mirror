@@ -317,8 +317,9 @@ def load_config():
         with open(path, "r", encoding="utf-8") as f:
             user = json.load(f)
         merged = copy.deepcopy(DEFAULT_CONFIG)
+        # After the merge, the defaults would count as existing new keys
+        _migrate_config(user)
         _deep_merge(merged, user)
-        _migrate_config(merged)
         return merged
     else:
         save_config(DEFAULT_CONFIG)

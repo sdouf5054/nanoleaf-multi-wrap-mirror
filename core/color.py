@@ -37,23 +37,13 @@ class ColorPipeline:
         self._lut_r_gamma = self._cc.lut_r
         self._lut_g_gamma = self._cc.lut_g
 
-        wb_bright_b = color_cfg.get("wb_b", 1.0) * brightness
-        b_full = self._cc.lut_b * wb_bright_b
-        self._lut_b_full = np.clip(b_full, 0, 255).astype(np.float32)
-
-        self._wb_bright_r = np.float32(color_cfg.get("wb_r", 1.0) * brightness)
-        self._wb_bright_g = np.float32(color_cfg.get("wb_g", 1.0) * brightness)
-
         self.green_red_bleed = color_cfg.get("green_red_bleed", 0.0)
+        self.update_brightness(brightness)
 
     def update_brightness(self, brightness):
-        if self.brightness == brightness:
-            return
-        old = self.brightness if self.brightness > 0 else 1.0
-        ratio = np.float32(brightness / old)
-        self._wb_bright_r *= ratio
-        self._wb_bright_g *= ratio
-        self._lut_b_full = np.clip(self._lut_b_full * ratio, 0, 255)
+        self._wb_bright_r = np.float32(self._cc.wb_r * brightness)
+        self._wb_bright_g = np.float32(self._cc.wb_g * brightness)
+        self._lut_b_full = np.clip(self._cc.lut_b * np.float32(self._cc.wb_b * brightness), 0, 255)
         self.brightness = brightness
 
     def process(self, frame, prev_colors=None):
