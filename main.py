@@ -96,7 +96,7 @@ def main():
                 ctypes.windll.user32.PostMessageW(hwnd, 0x8001, 0, 0)
             sys.exit(0)
     except Exception:
-        pass  # Non-Windows: 단일 인스턴스 미적용
+        pass  # Non-Windows: SingleInstance below
 
     start_to_tray = "--startup" in sys.argv
 
@@ -115,6 +115,15 @@ def main():
     # Qt 이벤트 루프가 Python SIGINT를 삼키므로, 명시적 핸들러 등록
     import signal
     signal.signal(signal.SIGINT, lambda *_: app.quit())
+    signal.signal(signal.SIGTERM, lambda *_: app.quit())
+
+    # === 6.5) Single instance outside Windows ===
+    instance = None
+    if sys.platform != "win32":
+        from core.single_instance import SingleInstance
+        instance = SingleInstance()
+        if not instance.acquire():
+            sys.exit(0)
 
     # === 7) 아이콘 ===
     if getattr(sys, 'frozen', False):
@@ -138,6 +147,8 @@ def main():
 
     # ★ start_to_tray 플래그를 MainWindow에 전달
     window = MainWindow(config, start_hidden=start_to_tray)
+    if instance is not None:
+        instance.show_requested.connect(window._show_window)
 
     # === 9) 윈도우 크기 + 화면 중앙 배치 ===
     window.resize(740, 840)

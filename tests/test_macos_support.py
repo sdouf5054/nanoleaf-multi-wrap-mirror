@@ -440,6 +440,30 @@ class TestMonitorLossRecovery(unittest.TestCase):
         self.assertTrue(self.engine._monitor_disconnected)
         self.engine._device.turn_off.assert_called_once()
 
+    def test_start_waits_for_late_monitor(self):
+        self.count = 0
+        messages = []
+
+        def on_status(text):
+            messages.append(text)
+            if len(messages) == 2:
+                self.count, self.target = 1, "10ac-a0b1"
+
+        self.engine.status_changed.connect(on_status)
+        with mock.patch.object(self.engine, "_stop_event") as stop:
+            stop.wait.return_value = False
+            self.engine._find_target_monitor()
+        self.assertEqual(messages, ["모니터 연결 대기 중..."] * 2)
+        self.assertEqual(self.engine._target_monitor, "10ac-a0b1")
+
+    def test_waiting_for_monitor_ends_on_stop_and_timeout(self):
+        self.count = 0
+        self.engine._find_target_monitor(timeout=0)
+        self.engine._stop_event.set()
+        started = time.monotonic()
+        self.engine._find_target_monitor()
+        self.assertLess(time.monotonic() - started, 1)
+
     def test_new_external_monitor_becomes_target(self):
         self.engine._target_monitor = "builtin"
         self.engine._monitor_watcher_tick()
@@ -455,6 +479,298 @@ class TestMacImports(unittest.TestCase):
         result = subprocess.run([sys.executable, "-c", code], cwd=ROOT,
                                 capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestHotkeys(unittest.TestCase):
+    COMBO = "ctrl+shift+alt+cmd+f20"   # unlikely to be typed while the tests run
+
+    def setUp(self):
+        from core import hotkeys_macos
+        self.hk = hotkeys_macos
+
+    def _press(self, handle):
+        """Send the Carbon event straight to the handler, without a real key press."""
+        import ctypes
+        hk, lib = self.hk, self.hk._carbon
+        p, u32 = ctypes.c_void_p, ctypes.c_uint32
+        lib.CreateEvent.argtypes = [p, u32, u32, ctypes.c_double, u32, ctypes.POINTER(p)]
+        lib.SetEventParameter.argtypes = [p, u32, u32, ctypes.c_ulong, p]
+        lib.SendEventToEventTarget.argtypes = [p, p]
+        lib.ReleaseEvent.argtypes = [p]
+        event = p()
+        self.assertEqual(lib.CreateEvent(
+            None, hk._EVENT_CLASS_KEYBOARD, hk._EVENT_HOTKEY_PRESSED, 0.0, 0,
+            ctypes.byref(event)), 0)
+        ident = hk._HotKeyID(hk._SIGNATURE, handle[0])
+        self.assertEqual(lib.SetEventParameter(
+            event, hk._PARAM_DIRECT_OBJECT, hk._TYPE_HOTKEY_ID,
+            ctypes.sizeof(ident), ctypes.byref(ident)), 0)
+        status = lib.SendEventToEventTarget(event, lib.GetApplicationEventTarget())
+        lib.ReleaseEvent(event)
+        return status
+
+    def test_parse(self):
+        self.assertEqual(self.hk.parse_hotkey("ctrl+shift+o"), (0x1F, 0x1200))
+        self.assertEqual(self.hk.parse_hotkey("Cmd + Alt + Up"), (0x7E, 0x900))
+        self.assertEqual(self.hk.parse_hotkey("f13"), (0x69, 0))
+
+    def test_unusable_keys_are_refused(self):
+        for text in ("a", "shift+a", "f21", "hyper+a", "ctrl+", ""):
+            with self.subTest(text), self.assertRaises(self.hk.HotkeyError):
+                self.hk.parse_hotkey(text)
+
+    def test_default_hotkeys_are_usable(self):
+        for name, text in DEFAULT_CONFIG["options"].items():
+            if name.startswith("hotkey_") and isinstance(text, str) and text:
+                with self.subTest(name):
+                    self.hk.parse_hotkey(text)
+
+    def test_press_calls_only_the_registered_callback(self):
+        first, second = mock.Mock(), mock.Mock()
+        a = self.hk.add_hotkey(self.COMBO, first)
+        b = self.hk.add_hotkey("ctrl+shift+alt+cmd+f19", second)
+        try:
+            self.assertEqual(self._press(b), 0)
+            first.assert_not_called()
+            second.assert_called_once_with()
+        finally:
+            self.hk.remove_hotkey(a)
+            self.hk.remove_hotkey(b)
+        self._press(b)
+        second.assert_called_once_with()
+
+    def test_duplicate_is_reported_and_can_be_reused_after_removal(self):
+        handle = self.hk.add_hotkey(self.COMBO, mock.Mock())
+        with self.assertRaisesRegex(self.hk.HotkeyError, "이미 사용 중"):
+            self.hk.add_hotkey(self.COMBO, mock.Mock())
+        self.hk.remove_hotkey(handle)
+        self.hk.remove_hotkey(self.hk.add_hotkey(self.COMBO, mock.Mock()))
+
+    def test_captured_text_uses_mac_modifiers_and_key_position(self):
+        from PySide6.QtCore import QEvent, Qt
+        from PySide6.QtGui import QKeyEvent
+        from ui.tab_options import _qt_key_to_str
+        mods = Qt.KeyboardModifier
+        # Control+Command+O while Korean input is active
+        event = QKeyEvent(QEvent.Type.KeyPress, 0x3150,
+                          mods.MetaModifier | mods.ControlModifier, 0, 0x1F, 0, "ㅐ")
+        self.assertEqual(_qt_key_to_str(event), "ctrl+cmd+o")
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestSessionMonitor(unittest.TestCase):
+    def setUp(self):
+        from core.session_macos import SessionMonitor
+        self.events = []
+        self.monitor = SessionMonitor(self.events.append)
+        self.addCleanup(self.monitor.stop)
+
+    def send(self, *names):
+        for name in names:
+            getattr(self.monitor._observer, name + "_")(None)
+        events, self.events[:] = list(self.events), []
+        return events
+
+    def test_lock_and_unlock(self):
+        self.assertEqual(self.send("screenLocked"), ["lock"])
+        self.assertEqual(self.send("screenUnlocked"), ["unlock"])
+
+    def test_locked_sleep_waits_for_unlock(self):
+        self.assertEqual(
+            self.send("screenLocked", "displaysOff", "willSleep"), ["lock"])
+        self.assertEqual(self.send("didWake", "displaysOn"), ["session_resume"])
+        self.assertEqual(self.send("screenUnlocked"), ["unlock"])
+
+    def test_sleep_without_lock(self):
+        self.assertEqual(self.send("willSleep", "displaysOff"), ["lock"])
+        self.assertEqual(self.send("displaysOn"), [])
+        self.assertEqual(self.send("didWake"), ["session_resume", "unlock"])
+
+    def test_display_off_only(self):
+        self.assertEqual(self.send("displaysOff", "displaysOn"), ["lock", "unlock"])
+
+    def test_missed_notification_does_not_stick(self):
+        self.send("willSleep", "displaysOff", "screenLocked")
+        self.assertEqual(self.send("screenUnlocked"), ["unlock"])
+        self.assertEqual(self.send("screenLocked"), ["lock"])
+
+    def test_notification_center_delivers(self):
+        """The workspace center only delivers within this process."""
+        import AppKit
+        center = AppKit.NSWorkspace.sharedWorkspace().notificationCenter()
+        center.postNotificationName_object_(
+            AppKit.NSWorkspaceScreensDidSleepNotification, None)
+        self.assertEqual(self.events, ["lock"])
+        self.monitor.stop()
+        center.postNotificationName_object_(
+            AppKit.NSWorkspaceScreensDidWakeNotification, None)
+        self.assertEqual(self.events, ["lock"])
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestStartup(unittest.TestCase):
+    def setUp(self):
+        from core import startup_macos
+        self.startup = startup_macos
+        self.assertNotIn("LaunchAgents", startup_macos.PLIST_PATH)   # redirected by conftest
+
+    def test_register_and_unregister(self):
+        self.assertFalse(self.startup.is_registered())
+        self.assertTrue(self.startup.register())
+        self.assertTrue(self.startup.is_registered())
+        self.assertEqual(
+            self.startup._registered_command(),
+            [sys.executable, os.path.join(ROOT, "main.py"), "--startup"])
+        subprocess.run(["/usr/bin/plutil", "-lint", self.startup.PLIST_PATH],
+                       check=True, capture_output=True)
+        self.startup.unregister()
+        self.assertFalse(self.startup.is_registered())
+        self.startup.unregister()
+
+    def test_app_bundle_is_opened_through_launch_services(self):
+        exe = "/Applications/NanoleafMirror.app/Contents/MacOS/NanoleafMirror"
+        with mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(sys, "executable", exe):
+            self.assertEqual(self.startup._launch_command(), [
+                "/usr/bin/open", "-a", "/Applications/NanoleafMirror.app",
+                "--args", "--startup"])
+
+    def test_verify_updates_only_when_old_path_is_gone(self):
+        def registered_with(command):
+            with mock.patch.object(self.startup, "_launch_command", return_value=command):
+                self.startup.register()
+            self.startup.verify()
+            return self.startup._registered_command()
+
+        existing = ["/usr/bin/true", "--startup"]
+        self.assertEqual(registered_with(existing), existing)
+        self.assertEqual(registered_with(["/nonexistent/app", "--startup"]),
+                         self.startup._launch_command())
+
+    def test_verify_does_not_register_by_itself(self):
+        self.startup.verify()
+        self.assertFalse(self.startup.is_registered())
+
+    def test_damaged_file_counts_as_unregistered(self):
+        with open(self.startup.PLIST_PATH, "w") as f:
+            f.write("broken")
+        self.assertFalse(self.startup.is_registered())
+        self.startup.verify()
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestConfigLocation(unittest.TestCase):
+    def test_app_bundle_uses_application_support(self):
+        import core.config as cfg
+        with mock.patch.object(cfg, "_resolved_config_dir", None), \
+                mock.patch.object(sys, "frozen", True, create=True), \
+                mock.patch.object(cfg.os, "makedirs") as makedirs:
+            expected = os.path.expanduser("~/Library/Application Support/NanoleafMirror")
+            self.assertEqual(cfg.get_config_dir(), expected)
+            self.assertEqual(cfg.get_log_dir("/somewhere"), expected)
+            makedirs.assert_called_once_with(expected, exist_ok=True)
+
+    def test_source_run_keeps_logs_in_place(self):
+        import core.config as cfg
+        self.assertEqual(cfg.get_log_dir("/somewhere"), "/somewhere")
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestSingleInstance(unittest.TestCase):
+    def test_second_launch_shows_the_first(self):
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QApplication
+        from core.single_instance import SingleInstance
+        app = QApplication.instance() or QApplication([])
+        name = f"nanoleaf-test-{os.getpid()}"
+        first = SingleInstance(name)
+        shown = mock.Mock()
+        first.show_requested.connect(shown)
+        self.addCleanup(lambda: first._server.close())
+        self.assertTrue(first.acquire())
+        self.assertFalse(SingleInstance(name).acquire())
+        QTest.qWait(100)
+        shown.assert_called_once()
+        self.assertIsNotNone(app)
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestWindowSession(unittest.TestCase):
+    def setUp(self):
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from ui.main_window import MainWindow
+        self.win = MainWindow(copy.deepcopy(DEFAULT_CONFIG))
+        self.engine = mock.Mock()
+        self.engine.isRunning.return_value = True
+        self.win.engine_ctrl._engine = self.engine
+        self.win.start_engine = mock.Mock()
+        self.addCleanup(self._close)
+
+    def _close(self):
+        self.win._shutdown()
+        self.win.close()
+
+    def _lock(self):
+        self.win._on_session_event("lock")
+        self.engine.isRunning.return_value = False
+
+    def test_lock_waits_until_leds_are_off(self):
+        self._lock()
+        self.assertEqual(self.engine.method_calls[-2:],
+                         [mock.call.stop_engine(), mock.call.wait(3000)])
+
+    def test_unlock_restarts_once(self):
+        self._lock()
+        self.win._on_session_event("session_resume")
+        self.win._on_session_event("unlock")
+        self.assertTrue(self.win._unlock_restart_timer.isActive())
+        self.assertFalse(self.win._session_resume_timer.isActive())
+        self.win._unlock_restart_timer.timeout.emit()
+        self.win.start_engine.assert_called_once()
+
+    def test_relock_before_restart_keeps_engine_off_until_next_unlock(self):
+        self._lock()
+        self.win._on_session_event("unlock")
+        self.win._on_session_event("lock")
+        self.assertFalse(self.win._unlock_restart_timer.isActive())
+        self.win._on_session_event("unlock")
+        self.assertTrue(self.win._unlock_restart_timer.isActive())
+
+    def test_stopped_engine_is_not_started_by_unlock(self):
+        self.engine.isRunning.return_value = False
+        self.win._on_session_event("lock")
+        self.win._on_session_event("unlock")
+        self.assertFalse(self.win._unlock_restart_timer.isActive())
+
+    def test_quit_cleans_up_once(self):
+        self.win.engine_ctrl.cleanup = mock.Mock()
+        tray = self.win.tray
+        with mock.patch.object(tray, "cleanup", wraps=tray.cleanup) as cleanup:
+            self.win._quit()
+            self.win._shutdown()
+            cleanup.assert_called_once()
+        self.win.engine_ctrl.cleanup.assert_called_once()
+
+    def test_saving_with_hotkeys_off_keeps_tray_menu(self):
+        tray, options = self.win.tray, self.win.tab_options
+        with mock.patch("ui.tab_options.msg_info"):
+            options.chk_hotkey.setChecked(False)
+            options._save()
+            self.assertEqual(tray._hotkey_handles, [])
+            self.assertIsNotNone(tray.contextMenu())
+            options.chk_hotkey.setChecked(True)
+            options._save()
+        self.assertEqual(tray.hotkey_errors, [])
+        self.assertTrue(tray._hotkey_handles)
+
+    def test_unusable_hotkey_is_shown_in_options(self):
+        self.win.config["options"]["hotkey_toggle"] = "f21"
+        self.win.tray.setup_hotkeys()
+        self.win.tab_options._update_hotkey_errors()
+        self.assertIn("f21", self.win.tab_options.lbl_hotkey_errors.text())
+        self.assertFalse(self.win.tab_options.lbl_hotkey_errors.isHidden())
 
 
 class TestNativeEventType(unittest.TestCase):

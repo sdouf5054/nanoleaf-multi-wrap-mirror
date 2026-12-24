@@ -34,15 +34,26 @@ from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 from PySide6.QtGui import QIcon, QAction, QActionGroup
 from PySide6.QtCore import QTimer, Signal, QObject
 
+from core.platform import IS_MACOS
+
 # macOS에서는 keyboard를 import하지 않음 — import만 해도 프로세스가 강제 종료되고
 # (TIS 키 배열을 읽다가 CoreFoundation assertion), 동작하더라도 root 권한이 필요함.
-HAS_KEYBOARD = False
-if sys.platform != "darwin":
-    try:
+_add_hotkey = _remove_hotkey = None
+try:
+    if IS_MACOS:
+        from core.hotkeys_macos import (
+            add_hotkey as _add_hotkey, remove_hotkey as _remove_hotkey,
+        )
+    else:
         import keyboard
-        HAS_KEYBOARD = True
-    except ImportError:
-        pass
+
+        def _add_hotkey(text, callback):
+            return keyboard.add_hotkey(text, callback, suppress=False)
+
+        _remove_hotkey = keyboard.remove_hotkey
+except ImportError:
+    pass
+HAS_HOTKEYS = _add_hotkey is not None
 
 
 class SystemTray(QSystemTrayIcon):
@@ -76,6 +87,7 @@ class SystemTray(QSystemTrayIcon):
         self.setToolTip("Nanoleaf Screen Mirror")
 
         self._hotkey_handles = []
+        self.hotkey_errors = []       # "<hotkey>: <reason>" for each failed registration
         self._menu = None
         self._preset_menu = None      # ★ 프리셋 서브메뉴
         self._preset_actions = []     # ★ 프리셋 QAction 목록 (GC 방지)
@@ -176,10 +188,11 @@ class SystemTray(QSystemTrayIcon):
 
     def setup_hotkeys(self):
         """핫키 등록 (옵션에서 변경 후 재호출 가능)."""
-        if not HAS_KEYBOARD:
+        if not HAS_HOTKEYS:
             return
 
         self._clear_hotkeys()
+        self.hotkey_errors = []
 
         opts = self._config.get("options", {})
         if not opts.get("hotkey_enabled", True):
@@ -195,11 +208,10 @@ class SystemTray(QSystemTrayIcon):
             if not hotkey_str.strip():
                 return
             try:
-                handle = keyboard.add_hotkey(
-                    hotkey_str.strip(), callback, suppress=False
-                )
+                handle = _add_hotkey(hotkey_str.strip(), callback)
                 self._hotkey_handles.append(handle)
             except Exception as e:
+                self.hotkey_errors.append(f"{hotkey_str}: {e}")
                 print(f"[핫키 등록 실패] '{hotkey_str}': {e}")
 
         _safe_add(hk_toggle, self.toggle_requested.emit)
@@ -209,11 +221,9 @@ class SystemTray(QSystemTrayIcon):
         _safe_add(hk_compact, self.compact_view_requested.emit)  # ★
 
     def _clear_hotkeys(self):
-        if not HAS_KEYBOARD:
-            return
         for handle in self._hotkey_handles:
             try:
-                keyboard.remove_hotkey(handle)
+                _remove_hotkey(handle)
             except (ValueError, KeyError):
                 pass
         self._hotkey_handles.clear()

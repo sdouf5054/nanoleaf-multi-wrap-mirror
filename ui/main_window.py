@@ -50,6 +50,7 @@ from core.config import save_config
 from core.device_manager import DeviceManager
 from core.engine_controller import EngineController
 from core.engine_params import EngineParams
+from core.platform import IS_MACOS
 from core.preset import list_presets
 from ui.tray import SystemTray
 from ui.tab_control import ControlTab
@@ -200,6 +201,21 @@ class MainWindow(QMainWindow):
                 ctypes.windll.user32.ShowWindow(hwnd, 0)
         except Exception:
             pass
+
+        self._session_monitor = None
+        if IS_MACOS:
+            from core.session_macos import SessionMonitor
+            self._session_monitor = SessionMonitor(self._on_session_event)
+
+        self._unlock_restart_timer = QTimer(self)
+        self._unlock_restart_timer.setSingleShot(True)
+        self._unlock_restart_timer.setInterval(3000)
+        self._unlock_restart_timer.timeout.connect(
+            lambda: self.start_engine(self._lock_restart_mode or "unified"))
+
+        # Cmd+Q and logout on macOS quit without a closeEvent
+        self._shutdown_done = False
+        QApplication.instance().aboutToQuit.connect(self._shutdown)
 
         self._display_change_timer = QTimer(self)
         self._display_change_timer.setSingleShot(True)
@@ -575,18 +591,22 @@ class MainWindow(QMainWindow):
         turn_off_enabled = opts.get("turn_off_on_lock", True)
 
         if event == "lock":
-            if turn_off_enabled and self.engine_ctrl.is_running:
+            if turn_off_enabled and self._unlock_restart_timer.isActive():
+                self._unlock_restart_timer.stop()
+                self._was_running_before_lock = True
+            elif turn_off_enabled and self.engine_ctrl.is_running:
                 self._was_running_before_lock = True
                 self._lock_restart_mode = self.tab_control._get_engine_mode_string()
-                self.engine_ctrl.stop_engine()
+                # macOS delays sleep until this handler returns, so the LEDs are off by then
+                self.engine_ctrl.stop_engine(wait_ms=3000 if IS_MACOS else 0)
                 if not self._start_hidden:
                     self.statusBar().showMessage("잠금 감지 — 엔진 중지")
 
         elif event == "unlock":
             if self._was_running_before_lock:
                 self._was_running_before_lock = False
-                mode = self._lock_restart_mode or "unified"
-                QTimer.singleShot(3000, lambda: self.start_engine(mode))
+                self._session_resume_timer.stop()   # the restart reopens USB and capture anyway
+                self._unlock_restart_timer.start()
                 if not self._start_hidden:
                     self.statusBar().showMessage("잠금 해제 — 3초 후 재시작")
 
@@ -651,6 +671,12 @@ class MainWindow(QMainWindow):
             event.accept()
 
     def _shutdown(self):
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        self._unlock_restart_timer.stop()
+        if self._session_monitor is not None:
+            self._session_monitor.stop()
         self.engine_ctrl.cleanup()
         if hasattr(self.tab_control, 'cleanup'):
             self.tab_control.cleanup()

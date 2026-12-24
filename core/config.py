@@ -22,6 +22,7 @@
 - ★ _config_dir(): 쓰기 가능한 디렉토리를 결정하는 단일 함수 추가
   - exe 폴더에 쓰기 가능하면 그대로 사용 (portable 배포)
   - 실패 시 %APPDATA%/NanoleafMirror/ 로 fallback
+  - macOS .app: always ~/Library/Application Support/NanoleafMirror/
 - save_config / load_config / _config_path 가 _config_dir() 공유
 """
 
@@ -283,8 +284,14 @@ def _exe_dir():
     return os.path.dirname(os.path.dirname(__file__))
 
 
+def _is_mac_app():
+    return sys.platform == "darwin" and getattr(sys, 'frozen', False)
+
+
 def _appdata_dir():
     """%APPDATA%/NanoleafMirror/ 경로."""
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/NanoleafMirror")
     appdata = os.environ.get("APPDATA")
     if appdata:
         return os.path.join(appdata, "NanoleafMirror")
@@ -318,6 +325,12 @@ def _config_dir():
     """
     global _resolved_config_dir
     if _resolved_config_dir is not None:
+        return _resolved_config_dir
+
+    # Writing inside a .app breaks its code signature
+    if _is_mac_app():
+        _resolved_config_dir = _appdata_dir()
+        os.makedirs(_resolved_config_dir, exist_ok=True)
         return _resolved_config_dir
 
     exe = _exe_dir()
@@ -380,6 +393,10 @@ def get_config_dir():
     ★ 공개 API — _config_dir()의 래퍼.
     """
     return _config_dir()
+
+
+def get_log_dir(default):
+    return _config_dir() if _is_mac_app() else default
 
 
 def get_audio_mode_defaults(mode_name):

@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence
 
+from core import startup_macos
 from core.config import save_config
 from core.platform import IS_MACOS
 from ui.dialogs import msg_info, msg_warning
@@ -50,6 +51,7 @@ def _qt_key_to_str(event):
     key = event.key()
     mods = event.modifiers()
     if key in (Qt.Key.Key_Control, Qt.Key.Key_Shift, Qt.Key.Key_Alt, Qt.Key.Key_Meta): return None
+    if IS_MACOS: return _mac_key_to_str(event)
     parts = []
     if mods & Qt.KeyboardModifier.ControlModifier: parts.append("ctrl")
     if mods & Qt.KeyboardModifier.ShiftModifier: parts.append("shift")
@@ -62,6 +64,20 @@ def _qt_key_to_str(event):
         if ch is None: return None
         parts.append(ch)
     return "+".join(parts)
+
+
+def _mac_key_to_str(event):
+    from core.hotkeys_macos import key_name
+    name = key_name(event.nativeVirtualKey())   # event.key() varies with Korean input and Option
+    if name is None: return None
+    mods = event.modifiers()
+    parts = []
+    # On macOS Qt reports Command as Control and Control as Meta
+    if mods & Qt.KeyboardModifier.MetaModifier: parts.append("ctrl")
+    if mods & Qt.KeyboardModifier.ShiftModifier: parts.append("shift")
+    if mods & Qt.KeyboardModifier.AltModifier: parts.append("alt")
+    if mods & Qt.KeyboardModifier.ControlModifier: parts.append("cmd")
+    return "+".join(parts + [name])
 
 
 class HotkeyEdit(QLineEdit):
@@ -108,6 +124,7 @@ _REG_NAME = "NanoleafMirror"
 
 
 def _is_startup_registered():
+    if IS_MACOS: return startup_macos.is_registered()
     try:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_READ)
@@ -116,6 +133,7 @@ def _is_startup_registered():
 
 
 def _register_startup():
+    if IS_MACOS: return startup_macos.register()
     try:
         import winreg
         if getattr(sys, 'frozen', False):
@@ -136,6 +154,7 @@ def _register_startup():
 
 
 def _unregister_startup():
+    if IS_MACOS: return startup_macos.unregister()
     try:
         import winreg
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE)
@@ -152,6 +171,7 @@ def verify_startup_path():
     비-frozen 환경(스크립트 실행)에서도 동작하지만,
     frozen 환경에서 가장 유의미함.
     """
+    if IS_MACOS: return startup_macos.verify()
     if not _is_startup_registered():
         return  # 등록 안 되어 있으면 할 일 없음
 
@@ -247,6 +267,11 @@ class OptionsTab(QWidget):
         self.edit_compact_view.setText(self.opt.get("hotkey_compact_view", ""))
         form.addRow("컴팩트 뷰 토글 :", self.edit_compact_view)
 
+        self.lbl_hotkey_errors = QLabel()
+        self.lbl_hotkey_errors.setWordWrap(True)
+        self.lbl_hotkey_errors.hide()
+        hotkey_layout.addWidget(self.lbl_hotkey_errors)
+
         btn_reset_hk = QPushButton("↩ 핫키 기본값 복원"); btn_reset_hk.setFixedWidth(160); btn_reset_hk.clicked.connect(self._reset_hotkeys); hotkey_layout.addWidget(btn_reset_hk)
         layout.addWidget(hotkey_group)
 
@@ -274,20 +299,42 @@ class OptionsTab(QWidget):
         startup_note.setWordWrap(True)
         startup_layout.addWidget(startup_note); layout.addWidget(startup_group)
 
-        # 아직 macOS용 구현이 없는 옵션 — 저장된 값은 그대로 두고 조작만 막음
         if IS_MACOS:
-            for group in (hotkey_group, lock_group):
-                group.setTitle(f"{group.title()} (macOS 미지원)")
-                group.setEnabled(False)
+            hint.setText(
+                "버튼을 클릭한 뒤 원하는 키를 누르면 자동으로 입력됩니다.\n"
+                "F1~F20은 단독으로, 다른 키는 ctrl, alt, cmd 중 하나와 함께 쓸 수 있습니다."
+            )
+            lock_group.setTitle("화면 잠금·잠자기 동작")
+            self.chk_lock_stop.setText("화면이 잠기거나 꺼지면 엔진 자동 중지 및 LED 소등")
+            lock_note.setText("• 체크 시: 잠금, 잠자기, 화면 끄기 시 LED가 꺼지고, 돌아오면 자동으로 재시작됩니다.")
             startup_group.setTitle("시작 설정")
-            self.chk_startup.setText("로그인 시 자동 실행 (macOS 미지원)")
-            self.chk_startup.setEnabled(False)
+            self.chk_startup.setText("로그인 시 자동 실행")
+            startup_text = (
+                "※ 다음 로그인부터 창 없이 메뉴 막대로 바로 실행됩니다.\n"
+                "※ 엔진 자동 시작 시 컨트롤 탭의 기본값 토글 설정을 사용합니다."
+            )
+            if not getattr(sys, 'frozen', False):
+                startup_text += (
+                    "\n※ 소스에서 실행 중입니다. 자동 실행된 앱은 터미널과 별개이므로 "
+                    "화면 기록 권한을 python에 따로 허용해야 합니다."
+                )
+            startup_note.setText(startup_text)
 
         # 저장
         btn_layout = QHBoxLayout()
         btn_save = QPushButton("옵션 저장"); btn_save.clicked.connect(self._save); btn_layout.addWidget(btn_save); btn_layout.addStretch()
         layout.addLayout(btn_layout); layout.addStretch()
         self._on_hotkey_enabled_changed(self.chk_hotkey.checkState())
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self._update_hotkey_errors()
+
+    def _update_hotkey_errors(self):
+        tray = getattr(self.main_window, "tray", None)
+        errors = tray.hotkey_errors if tray is not None else []
+        self.lbl_hotkey_errors.setText("⚠ 등록하지 못한 핫키\n" + "\n".join(errors))
+        self.lbl_hotkey_errors.setVisible(bool(errors))
 
     def _on_tray_changed(self, state):
         if not bool(state):
@@ -348,7 +395,8 @@ class OptionsTab(QWidget):
         save_config(self.config)
 
         if self.chk_startup.isChecked():
-            if not _is_startup_registered():
+            # On macOS verify() keeps a path that still exists, so saving is what updates it
+            if IS_MACOS or not _is_startup_registered():
                 if not _register_startup(): msg_warning(self, "오류", "시작프로그램 등록에 실패했습니다.")
         else:
             if _is_startup_registered(): _unregister_startup()
@@ -359,7 +407,7 @@ class OptionsTab(QWidget):
         if self.main_window and hasattr(self.main_window, "tray"):
             if self.opt["tray_enabled"]: self.main_window.tray.show()
             else: self.main_window.tray.hide()
-            if self.opt["hotkey_enabled"]: self.main_window.tray.setup_hotkeys()
-            else: self.main_window.tray.cleanup()
+            self.main_window.tray.setup_hotkeys()
+            self._update_hotkey_errors()
 
         msg_info(self, "저장", "옵션이 저장되었습니다.")

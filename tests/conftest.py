@@ -14,8 +14,11 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import core.config
+import core.startup_macos
 
 
 @pytest.fixture(autouse=True)
 def isolated_config_dir(tmp_path, monkeypatch):
     monkeypatch.setattr(core.config, "_resolved_config_dir", str(tmp_path))
+    # OptionsTab reads and may rewrite this file when it is created
+    monkeypatch.setattr(core.startup_macos, "PLIST_PATH", str(tmp_path / "startup.plist"))

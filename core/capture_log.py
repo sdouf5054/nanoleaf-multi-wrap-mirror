@@ -38,7 +38,8 @@ def enable_capture_log():
         else:
             log_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-        log_path = os.path.join(log_dir, "capture_debug.log")
+        from core.config import get_log_dir
+        log_path = os.path.join(get_log_dir(log_dir), "capture_debug.log")
 
         try:
             fh = logging.FileHandler(log_path, encoding="utf-8", mode="w")

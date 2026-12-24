@@ -94,10 +94,13 @@ class EngineController(QObject):
         self.running_changed.emit(True)
         self.engine_started.emit(self._current_mode)
 
-    def stop_engine(self):
+    def stop_engine(self, wait_ms=0):
+        """wait_ms: longest time to block until the engine has ended; 0 returns at once."""
         if self._engine and self._engine.isRunning():
             self._engine.stop_engine()
             self.status_changed.emit("중지 중...")
+            if wait_ms:
+                self._engine.wait(wait_ms)
 
     def stop_engine_sync(self):
         if self._engine is None:

@@ -29,6 +29,7 @@ from core.device import NanoleafDevice
 from core.layout import get_led_positions, build_weight_matrix
 from core.color import ColorPipeline
 from core.color_correction import ColorCorrection
+from core.config import get_log_dir
 from core.constants import HW_ERRORS, HW_CONNECT_ERRORS
 from core.engine_params import EngineParams, LayoutParams
 from core.engine_utils import (
@@ -213,6 +214,20 @@ class BaseEngine(QThread):
         else:
             return base_cols, base_rows
 
+    def _find_target_monitor(self, timeout=10.0):
+        """timeout: seconds."""
+        # External monitors appear a few seconds late after login or wake
+        deadline = time.monotonic() + timeout
+        while True:
+            self._target_monitor = resolve_target_monitor(self._configured_monitor)
+            if count_target_monitors(self._target_monitor) != 0:
+                return
+            if time.monotonic() >= deadline:
+                return   # starting the capture then reports the missing monitor
+            self.status_changed.emit("모니터 연결 대기 중...")
+            if self._stop_event.wait(0.5):
+                return
+
     def _create_capture(self, grid_cols, grid_rows):
         """OS에 맞는 캡처 백엔드 생성 (시작은 호출자가 함)."""
         if IS_MACOS:
@@ -245,7 +260,7 @@ class BaseEngine(QThread):
     def _init_capture(self):
         mirror_cfg = self.config["mirror"]
         target_fps = mirror_cfg["target_fps"]
-        self._target_monitor = resolve_target_monitor(self._configured_monitor)
+        self._find_target_monitor()
         init_res = get_monitor_resolution(self._target_monitor)
 
         # debug_profile이 켜져 있으면 캡처 로깅 활성화
@@ -500,7 +515,7 @@ class BaseEngine(QThread):
         if self._debug_profile:
             self._logger.setLevel(logging.DEBUG)
             log_path = os.path.join(
-                os.path.dirname(os.path.dirname(__file__)), "mirror_debug.log"
+                get_log_dir(os.path.dirname(os.path.dirname(__file__))), "mirror_debug.log"
             )
             if not self._logger.handlers:
                 fh = logging.FileHandler(log_path, encoding="utf-8")
