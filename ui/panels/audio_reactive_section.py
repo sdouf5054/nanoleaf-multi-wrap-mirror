@@ -29,6 +29,14 @@ AUDIO_MODES = [
     ("flowing",     "Flowing"),
 ]
 _MODE_KEYS = [mode for mode, _ in AUDIO_MODES]
+_MODE_TOOLTIPS = {
+    "pulse":       "베이스에 맞춰 전체 점멸",
+    "spectrum":    "주파수 대역별 표시",
+    "bass_detail": "저음 상세 표시",
+    "wave":        "아래에서 위로 퍼짐",
+    "dynamic":     "비트에 맞춰 퍼짐",
+    "flowing":     "화면 색 흐름",
+}
 
 _BASS_ONLY_MODES = {"pulse", "wave", "dynamic"}
 _BANDED_MODES = {"spectrum", "bass_detail"}
@@ -62,6 +70,8 @@ class AudioReactiveSection(QWidget):
         layout.addWidget(card)
 
         self.choice_mode = TileGrid([(name, mode) for mode, name in AUDIO_MODES])
+        for mode, text in _MODE_TOOLTIPS.items():
+            self.choice_mode.set_item_tooltip(mode, text)
         self.choice_mode.currentIndexChanged.connect(self._on_mode_chosen)
         card.body.addWidget(self.choice_mode)
 

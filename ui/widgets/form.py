@@ -185,6 +185,9 @@ class _ChoiceGroup(QWidget):
     def set_item_enabled(self, data, enabled):
         self._group.button(self.findData(data)).setEnabled(enabled)
 
+    def set_item_tooltip(self, data, text):
+        self._group.button(self.findData(data)).setToolTip(text)
+
 
 class ChoiceRow(_ChoiceGroup):
     """The choices side by side in one bar."""
