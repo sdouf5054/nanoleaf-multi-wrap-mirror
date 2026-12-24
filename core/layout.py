@@ -24,6 +24,13 @@ def _rotate_segments(segments, rotation):
     ]
 
 
+def _is_counterclockwise(segments):
+    # _ROTATE_CCW also maps each side to the next one counterclockwise
+    return len(segments) > 1 and all(
+        _ROTATE_CCW.get(a["side"]) == b["side"] for a, b in zip(segments, segments[1:])
+    )
+
+
 def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto",
                       portrait_rotation="cw"):
     """
@@ -31,7 +38,8 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
 
     Args:
         screen_w, screen_h: 화면 해상도
-        segments: list of {"start": int, "end": int, "side": str}
+        segments: list of {"start": int, "end": int, "side": str},
+            스트립을 따라가는 순서 (변의 순서로 감는 방향을 판단)
         led_count: 총 LED 수
         orientation: "landscape", "portrait", "auto"
         portrait_rotation: "cw" (시계방향) 또는 "ccw" (반시계방향)
@@ -50,6 +58,7 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
     if is_portrait:
         segments = _rotate_segments(segments, portrait_rotation)
 
+    counterclockwise = _is_counterclockwise(segments)
     positions = np.zeros((led_count, 2), dtype=np.float32)
     sides = [None] * led_count
 
@@ -69,6 +78,8 @@ def get_led_positions(screen_w, screen_h, segments, led_count, orientation="auto
         for i in range(n):
             led_idx = start + (step * i)
             t = (i + 0.5) / n
+            if counterclockwise:
+                t = 1 - t
             if side == "left":
                 x, y = 0, screen_h * (1 - t)
             elif side == "top":

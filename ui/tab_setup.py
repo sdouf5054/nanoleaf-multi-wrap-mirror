@@ -249,7 +249,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         row1.addWidget(self.spin_led_count)
         row1.addWidget(QLabel("감는 방향:"))
         self.combo_direction = QComboBox()
-        self.combo_direction.addItems(["시계방향 (LED 번호 감소)", "반시계방향 (LED 번호 증가)"])
+        self.combo_direction.addItems(["시계방향", "반시계방향"])
         # ★ config에서 복원
         self.combo_direction.setCurrentIndex(_DIR_KEY_TO_INDEX.get(self._wrap_direction, 0))
         self.combo_direction.currentIndexChanged.connect(self._on_direction_changed)
@@ -290,6 +290,9 @@ class SetupTab(DeviceOwnerMixin, QWidget):
             "선택한 코너부터 감는 방향에 따라 코너를 순서대로 기록합니다."
         )
         row3.addWidget(self.combo_start_pos)
+        front_hint = QLabel("시작 위치와 감는 방향은 모니터를 앞에서 본 기준입니다.")
+        front_hint.setProperty("role", "hint")
+        row3.addWidget(front_hint)
         row3.addStretch()
         basic_layout.addLayout(row3)
 
@@ -602,7 +605,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         return True, ""
 
     def _generate_segments(self):
-        """★ 시작 위치 + 감는 방향에 따라 세그먼트를 생성."""
+        """★ 시작 위치 + 감는 방향에 따라 세그먼트를 생성. 코너 입력이 잘못되면 False."""
         pos_info = _get_pos_info(self._start_position, self._wrap_direction)
         sides_order = pos_info["sides"]
         corner_names = pos_info["corners"]  # 4개: (c0, c1, c2, c3)
@@ -619,12 +622,12 @@ class SetupTab(DeviceOwnerMixin, QWidget):
                 corners_all.append(wrap)
         except ValueError as e:
             msg_warning(self, "코너 오류", str(e))
-            return
+            return False
 
         valid, err = self._validate_corners(corners_all)
         if not valid:
             msg_warning(self, "순서 오류", err)
-            return
+            return False
 
         segments = []
         corners_dict = {}
@@ -645,6 +648,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         self.layout_cfg["wrap_direction"] = self._wrap_direction  # ★ 방향 저장
         self._update_seg_preview()
         msg_info(self, "세그먼트", f"{len(segments)}개 세그먼트 생성 완료.")
+        return True
 
     def _reset_to_saved(self):
         self.config["layout"] = copy.deepcopy(self._saved_layout)
@@ -654,12 +658,17 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         msg_info(self, "복원", "저장된 설정으로 복원했습니다.")
 
     def _save(self):
+        placement_changed = (self._start_position, self._wrap_direction) != (
+            self.layout_cfg.get("start_position", "좌하 (기본)"),
+            self.layout_cfg.get("wrap_direction", "cw"),
+        )
+        if placement_changed or not self.layout_cfg.get("segments"):
+            if not self._generate_segments():
+                return
         self.config["device"]["led_count"] = self.spin_led_count.value()
         self.layout_cfg["n_wraps"] = self._n_wraps
         self.layout_cfg["start_position"] = self._start_position
         self.layout_cfg["wrap_direction"] = self._wrap_direction  # ★ 방향 저장
-        if not self.layout_cfg.get("segments"):
-            self._generate_segments()
         save_config(self.config)
         self._saved_layout = copy.deepcopy(self.config["layout"])
         self._saved_led_count = self.config["device"]["led_count"]

@@ -8,6 +8,7 @@ import copy
 import unittest
 import sys
 import os
+from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -265,6 +266,51 @@ class TestOptionsTabLayout(unittest.TestCase):
             defaults["hotkey_bright_down"], defaults["hotkey_audio_cycle"],
             defaults["hotkey_compact_view"],
         ])
+
+
+# ══════════════════════════════════════════════════════════════════
+#  LED 설정 탭 — 시작 위치 / 감는 방향 저장
+# ══════════════════════════════════════════════════════════════════
+
+class TestSetupTabSave(unittest.TestCase):
+    def setUp(self):
+        from ui.tab_setup import SetupTab
+        for name in ("msg_info", "msg_warning"):
+            patcher = mock.patch(f"ui.tab_setup.{name}")
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+        self.config = copy.deepcopy(DEFAULT_CONFIG)
+        self.config["layout"]["n_wraps"] = 1
+        self.tab = SetupTab(self.config)
+
+    def _choose(self, start, direction):
+        self.tab.combo_start_pos.setCurrentText(start)
+        self.tab.combo_direction.setCurrentIndex(["cw", "ccw"].index(direction))
+
+    def _sides(self):
+        return [s["side"] for s in self.config["layout"]["segments"]]
+
+    def test_saving_applies_new_start_and_direction(self):
+        self._choose("우상", "ccw")
+        self.tab._save()
+        self.assertEqual(self._sides(), ["top", "left", "bottom", "right"])
+
+    def test_saving_only_the_led_count_keeps_segments(self):
+        segments = [{"start": 74, "end": 0, "side": "top"}]
+        self.config["layout"]["segments"] = segments
+        self.tab.spin_led_count.setValue(60)
+        self.tab._save()
+        self.assertEqual(self.config["device"]["led_count"], 60)
+        self.assertIs(self.config["layout"]["segments"], segments)
+
+    def test_missing_corner_blocks_saving_a_new_direction(self):
+        self.tab.corner_table.item(0, 2).setText("")
+        self._choose("우상", "ccw")
+        self.tab._save()
+        self.msg_warning.assert_called_once()
+        self.msg_info.assert_not_called()
+        self.assertNotIn("wrap_direction", self.config["layout"])
+        self.assertEqual(self._sides(), ["left", "top", "right", "bottom"])
 
 
 if __name__ == "__main__":
