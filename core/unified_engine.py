@@ -111,8 +111,6 @@ class MirrorFrameResult:
     raw_preview: np.ndarray
     grb_data: bytes
     prev_colors: Optional[np.ndarray]
-    last_good_frame_time: float
-    led_turned_off: bool
 
 
 def _ar(current, target, attack_rate, release_rate):
@@ -171,6 +169,11 @@ class UnifiedEngine(BaseEngine):
         # ── 미러링 전용 ──
         self._mirror_cc = None
         self._last_brightness = -1.0
+
+        # ── 캡처 끊김 처리 ──
+        self._last_good_frame_time = 0.0
+        self._last_recreate_time = 0.0
+        self._led_turned_off = False
 
         # ── 채도 우선순위 v2 ──
         self._vivid_region_masks = None
@@ -533,12 +536,13 @@ class UnifiedEngine(BaseEngine):
             )
             self._media_provider.start()
 
+    def _build_layout(self, w, h):
+        weight_matrix = super()._build_layout(w, h)
+        self._vivid_region_masks = build_led_region_masks(weight_matrix, top_pct=0.10)
+        return weight_matrix
+
     def _init_display_resources(self, ep):
         self._init_capture()
-        if self._weight_matrix is not None:
-            self._vivid_region_masks = build_led_region_masks(
-                self._weight_matrix, top_pct=0.10
-            )
         self._per_led_colors = np.zeros((self._led_count, 3), dtype=np.float32)
         if ep.mirror_n_zones != N_ZONES_PER_LED:
             self._zone_map = _build_led_zone_map_by_side(self.config, ep.mirror_n_zones)
@@ -677,9 +681,7 @@ class UnifiedEngine(BaseEngine):
         prev_n_zones = ep.mirror_n_zones
 
         prev_colors = None
-        last_good_frame_time = time.monotonic()
-        last_recreate_time = 0.0
-        led_turned_off = False
+        self._last_good_frame_time = time.monotonic()
 
         prev_loop_time = time.monotonic()
 
@@ -720,17 +722,15 @@ class UnifiedEngine(BaseEngine):
                         )
                     if not ep.audio_enabled:
                         prev_colors = None
-                    last_good_frame_time = time.monotonic()
-                    led_turned_off = False
+                    self._last_good_frame_time = time.monotonic()
+                    self._led_turned_off = False
 
             prev_n_zones, prev_zone_weights = self._handle_runtime_param_changes(
                 ep, prev_n_zones, prev_zone_weights, prev_colors,
             )
 
             render_result = self._render_frame(
-                ep, prev_colors,
-                last_good_frame_time, last_recreate_time, led_turned_off,
-                frame_count, loop_start, stop_wait,
+                ep, prev_colors, frame_count, loop_start, stop_wait,
             )
 
             if render_result is None:
@@ -742,13 +742,8 @@ class UnifiedEngine(BaseEngine):
                 raw_rgb = render_result.raw_preview
                 grb_data = render_result.grb_data
                 prev_colors = render_result.prev_colors
-                last_good_frame_time = render_result.last_good_frame_time
-                led_turned_off = render_result.led_turned_off
             else:
                 raw_rgb, grb_data = render_result
-                if ep.display_enabled and ep.audio_enabled:
-                    last_good_frame_time = time.monotonic()
-                    led_turned_off = False
 
             should_break = self._send_frame_and_emit_signals(
                 ep, grb_data, raw_rgb, frame_count, stop_wait,
@@ -868,30 +863,16 @@ class UnifiedEngine(BaseEngine):
     #  렌더링 경로 분기
     # ══════════════════════════════════════════════════════════════
 
-    def _render_frame(self, ep, prev_colors,
-                      last_good_frame_time, last_recreate_time, led_turned_off,
-                      frame_count, loop_start, stop_wait):
+    def _render_frame(self, ep, prev_colors, frame_count, loop_start, stop_wait):
         if ep.display_enabled and not ep.audio_enabled:
             # ── 미러링 전용 ──
-            result = self._frame_mirror_only(
-                ep, prev_colors,
-                last_good_frame_time, last_recreate_time, led_turned_off,
-                frame_count,
-            )
+            result = self._frame_mirror_only(ep, prev_colors, frame_count)
             if result is None:
-                lgt, lrt, lto = self._handle_stale_frame(
-                    last_good_frame_time, last_recreate_time,
-                    led_turned_off, stop_wait,
-                )
-                self._stale_state = (lgt, lrt, lto)
-                return None
+                self._handle_stale_frame(stop_wait)
             return result
 
         elif ep.audio_enabled:
-            raw_rgb, grb_data = self._frame_audio(
-                ep, loop_start, frame_count,
-                last_good_frame_time, last_recreate_time, led_turned_off,
-            )
+            raw_rgb, grb_data = self._frame_audio(ep, loop_start, frame_count)
             return raw_rgb, grb_data
 
         else:
@@ -965,20 +946,14 @@ class UnifiedEngine(BaseEngine):
     #  경로 A: 미러링 전용 (D=ON, A=OFF)
     # ══════════════════════════════════════════════════════════════
 
-    def _frame_mirror_only(self, ep, prev_colors,
-                           last_good_frame_time, last_recreate_time,
-                           led_turned_off, frame_count):
+    def _frame_mirror_only(self, ep, prev_colors, frame_count):
         """미러링 전용 프레임 처리.
 
         ★MIRROR-FLOWING: color_effect=="flowing"이면 FlowPalette 경로로 분기.
         """
         # ★MIRROR-FLOWING: flowing은 별도 경로
         if ep.color_effect == COLOR_EFFECT_FLOWING:
-            return self._frame_mirror_flowing(
-                ep, prev_colors,
-                last_good_frame_time, last_recreate_time,
-                led_turned_off, frame_count,
-            )
+            return self._frame_mirror_flowing(ep)
 
         pipeline = self._pipeline
 
@@ -1000,10 +975,7 @@ class UnifiedEngine(BaseEngine):
                 clog("[mirror] _grab_frame → None (count=%d)", self._grab_none_count)
             return None
 
-        new_last_good = time.monotonic()
-        new_led_off = False
-        if led_turned_off:
-            self.status_changed.emit("디스플레이 미러링 실행 중")
+        self._mark_frame_received()
 
         # ── 해상도 변경 감지 ──
         if not ep.use_media_frame:
@@ -1129,17 +1101,13 @@ class UnifiedEngine(BaseEngine):
             raw_preview=raw_preview,
             grb_data=grb_data,
             prev_colors=new_prev,
-            last_good_frame_time=new_last_good,
-            led_turned_off=new_led_off,
         )
 
     # ══════════════════════════════════════════════════════════════
     #  ★MIRROR-FLOWING: 미러링 전용 flowing 렌더링
     # ══════════════════════════════════════════════════════════════
 
-    def _frame_mirror_flowing(self, ep, prev_colors,
-                              last_good_frame_time, last_recreate_time,
-                              led_turned_off, frame_count):
+    def _frame_mirror_flowing(self, ep):
         """미러링 전용 Flowing — 화면 색 기반 회전, 오디오 반응 없음.
 
         기존 하이브리드 flowing과 동일한 FlowPalette + render_flowing()을
@@ -1160,10 +1128,7 @@ class UnifiedEngine(BaseEngine):
         if frame is None:
             return None
 
-        new_last_good = time.monotonic()
-        new_led_off = False
-        if led_turned_off:
-            self.status_changed.emit("디스플레이 미러링 실행 중")
+        self._mark_frame_received()
         # ★ 추가
         if hasattr(self, '_grab_none_count') and self._grab_none_count > 0:
             clog("[mirror] 프레임 획득 성공 (이전 None %d회), shape=%s",
@@ -1235,8 +1200,6 @@ class UnifiedEngine(BaseEngine):
             raw_preview=raw_rgb,
             grb_data=grb_data,
             prev_colors=None,  # flowing은 자체 스무딩, prev_colors 불필요
-            last_good_frame_time=new_last_good,
-            led_turned_off=new_led_off,
         )
 
     # ══════════════════════════════════════════════════════════════
@@ -1305,41 +1268,48 @@ class UnifiedEngine(BaseEngine):
         grb_data = leds_to_grb(leds)
         return grb_data, raw_preview, per_led_raw
 
-    def _handle_stale_frame(self, last_good_frame_time, last_recreate_time,
-                            led_turned_off, stop_wait):
-        now = time.monotonic()
-        stale_duration = now - last_good_frame_time
+    def _mark_frame_received(self):
+        if self._last_recreate_time > self._last_good_frame_time:
+            self._last_status_key = None  # the loop emits the running status again
+        self._last_good_frame_time = time.monotonic()
+        self._led_turned_off = False
 
-        if stale_duration > _STALE_THRESHOLD:
-            if now - last_recreate_time >= _STALE_RECREATE_COOLDOWN:
-                last_recreate_time = now
-                clog("[mirror] stale %.1fs → recreate 시도", stale_duration)
-                self.status_changed.emit("캡처 복구 중...")
-                self._capture._recreate()
-                new_w = self._capture.screen_w
-                new_h = self._capture.screen_h
-                if (new_w > 0 and new_h > 0
-                        and (new_w != self._active_w or new_h != self._active_h)):
-                    self._display_change_flag.set()
+    def _recreate_stale_capture(self):
+        """Reopens the capture if no frame has arrived for a while. Returns seconds without a frame."""
+        now = time.monotonic()
+        stale_duration = now - self._last_good_frame_time
+        if (stale_duration > _STALE_THRESHOLD
+                and now - self._last_recreate_time >= _STALE_RECREATE_COOLDOWN):
+            clog("[mirror] stale %.1fs → recreate 시도", stale_duration)
+            self.status_changed.emit("캡처 복구 중...")
+            self._capture._recreate()
+            self._last_recreate_time = time.monotonic()  # recreate can block for seconds
+            new_w = self._capture.screen_w
+            new_h = self._capture.screen_h
+            if (new_w > 0 and new_h > 0
+                    and (new_w != self._active_w or new_h != self._active_h)):
+                self._display_change_flag.set()
+        return stale_duration
+
+    def _handle_stale_frame(self, stop_wait):
+        stale_duration = self._recreate_stale_capture()
 
         if (stale_duration > _STALE_LED_OFF_THRESHOLD
-                and not led_turned_off):
+                and not self._led_turned_off):
             try:
                 self._device.turn_off()
-                led_turned_off = True
+                self._led_turned_off = True
                 self.status_changed.emit("캡처 없음 — LED 대기 중")
             except HW_ERRORS:
                 pass
 
         stop_wait(timeout=0.01)
-        return last_good_frame_time, last_recreate_time, led_turned_off
 
     # ══════════════════════════════════════════════════════════════
     #  경로 B: 오디오 ON (D=ON/OFF 통합)
     # ══════════════════════════════════════════════════════════════
 
-    def _frame_audio(self, ep, loop_start, frame_count,
-                     last_good_frame_time, last_recreate_time, led_turned_off):
+    def _frame_audio(self, ep, loop_start, frame_count):
         frame_interval = 1.0 / self.config["mirror"].get("target_fps", 60)
 
         eng = self._audio_engine
@@ -1551,7 +1521,9 @@ class UnifiedEngine(BaseEngine):
     def _update_screen_colors(self, ep):
         screen_frame = self._grab_frame(ep)
         if screen_frame is None:
+            self._recreate_stale_capture()
             return
+        self._mark_frame_received()
 
         try:
             grid_flat = screen_frame.reshape(-1, 3).astype(np.float32)

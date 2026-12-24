@@ -1,0 +1,193 @@
+"""Runs the UnifiedEngine loop on a fake clock with a fake capture, LED device and audio input."""
+
+import copy
+import types
+import unittest
+from unittest import mock
+
+import numpy as np
+
+import core.base_engine as base_engine
+import core.unified_engine as unified_engine
+from core.config import DEFAULT_CONFIG
+from core.engine_params import EngineParams
+from core.unified_engine import UnifiedEngine
+from core.vivid_extract import build_led_region_masks
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+class FakeStopEvent:
+    """Moves the clock instead of sleeping, and runs scheduled actions on the way."""
+
+    def __init__(self, clock, duration, actions):
+        self._clock = clock
+        self._end = clock.now + duration
+        self._actions = sorted(((clock.now + t, f) for t, f in actions), key=lambda a: a[0])
+
+    def is_set(self):
+        return self._clock.now >= self._end
+
+    def wait(self, timeout=None):
+        self._clock.now += timeout
+        while self._actions and self._actions[0][0] <= self._clock.now:
+            self._actions.pop(0)[1]()
+        return self.is_set()
+
+
+class FakeCapture:
+    def __init__(self, cols, rows, size):
+        self.cols, self.rows = cols, rows
+        self.screen_w, self.screen_h = size
+        self.last_frame = None
+        self.dead = False
+        self.recreates = 0
+
+    def start(self, **_kwargs):
+        return True
+
+    def grab(self):
+        return None if self.dead else np.full((self.rows, self.cols, 3), 90, np.uint8)
+
+    def _recreate(self):
+        self.recreates += 1
+
+    def stop(self):
+        pass
+
+
+class FakeDevice:
+    connected = True
+
+    def __init__(self):
+        self.frames = 0
+        self.turn_offs = 0
+
+    def send_rgb(self, _data):
+        self.frames += 1
+
+    def turn_off(self):
+        self.turn_offs += 1
+
+
+class FakeAudio:
+    n_bands = 16
+    fft_freqs = np.linspace(0, 24000, 1025)
+
+    def __init__(self, **_kwargs):
+        pass
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def get_band_energies(self):
+        return {"bass": 0.3, "mid": 0.3, "high": 0.3}
+
+    def get_spectrum(self):
+        return np.full(16, 0.3)
+
+
+class EngineLoopTest(unittest.TestCase):
+    def setUp(self):
+        self.size = (2560, 1440)
+        self.clock = FakeClock()
+        self.device = FakeDevice()
+        self.statuses = []
+        for target, name, value in (
+            (base_engine, "get_monitor_resolution", lambda *_a: self.size),
+            (base_engine, "count_target_monitors", lambda *_a: 1),
+            (base_engine, "resolve_target_monitor", lambda *_a: "monitor"),
+            (unified_engine, "AudioCapture", FakeAudio),
+            (unified_engine, "time", types.SimpleNamespace(monotonic=self.clock.monotonic)),
+            (UnifiedEngine, "_start_monitor_watcher", lambda _self: None),
+            (UnifiedEngine, "_create_capture",
+             lambda _self, cols, rows: FakeCapture(cols, rows, self.size)),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def make_engine(self, **params):
+        self.engine = UnifiedEngine(copy.deepcopy(DEFAULT_CONFIG))
+        self.engine.status_changed.connect(self.statuses.append)
+        self.engine.update_params(EngineParams(display_enabled=True, **params))
+        self.engine._swap_params()
+        self.engine._init_mode_resources()
+        self.engine._device = self.device
+        self.capture = self.engine._capture
+
+    def run_loop(self, duration, *actions):
+        """actions: (seconds from the start, callable) pairs."""
+        self.engine._stop_event = FakeStopEvent(self.clock, duration, actions)
+        self.engine._run_loop()
+
+    def lose_capture(self):
+        self.capture.dead = True
+
+    def restore_capture(self):
+        self.capture.dead = False
+
+
+class TestLostCapture(EngineLoopTest):
+    def test_mirroring_retries_every_three_seconds_and_turns_leds_off_once(self):
+        for effect in ("static", "flowing"):
+            with self.subTest(color_effect=effect):
+                self.device.turn_offs = 0
+                self.make_engine(color_effect=effect)
+                self.run_loop(21, (1, self.lose_capture))
+                self.assertEqual(self.capture.recreates, 6)
+                self.assertEqual(self.device.turn_offs, 1)
+
+    def test_hybrid_retries_every_three_seconds_and_keeps_reacting_to_audio(self):
+        self.make_engine(audio_enabled=True)
+        self.run_loop(21, (1, self.lose_capture))
+        self.assertEqual(self.capture.recreates, 6)
+        self.assertEqual(self.device.turn_offs, 0)
+        self.assertGreater(self.device.frames, 20 * DEFAULT_CONFIG["mirror"]["target_fps"])
+
+    def test_running_status_returns_after_recovery(self):
+        for audio in (False, True):
+            with self.subTest(audio_enabled=audio):
+                self.statuses.clear()
+                self.make_engine(audio_enabled=audio)
+                self.run_loop(10, (1, self.lose_capture), (5, self.restore_capture))
+                self.assertIn("캡처 복구 중...", self.statuses)
+                self.assertIn("실행 중", self.statuses[-1])
+
+
+class TestVividRegions(EngineLoopTest):
+    def assert_masks_match_layout(self):
+        expected = build_led_region_masks(self.engine._weight_matrix, top_pct=0.10)
+        np.testing.assert_array_equal(self.engine._vivid_region_masks, expected)
+
+    def rotate(self):
+        self.size = (1440, 2560)
+        self.engine.on_display_changed()
+
+    def test_masks_follow_a_screen_rotation(self):
+        for audio in (False, True):
+            with self.subTest(audio_enabled=audio):
+                self.size = (2560, 1440)
+                self.make_engine(audio_enabled=audio, color_extract_mode="distinctive")
+                self.run_loop(1, (0.5, self.rotate))
+                self.assertEqual(self.engine._active_grid_rows, 64)
+                self.assert_masks_match_layout()
+
+    def test_masks_follow_a_layout_change(self):
+        self.make_engine(color_extract_mode="distinctive")
+        self.run_loop(1, (0.5, lambda: self.engine.update_layout_params(
+            decay_radius=0.9, parallel_penalty=1.0)))
+        self.assert_masks_match_layout()
+
+
+if __name__ == "__main__":
+    unittest.main()
