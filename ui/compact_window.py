@@ -17,6 +17,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtGui import QFont, QCursor, QPixmap
 
+from core.audio_engine import HAS_PYAUDIO
+from core.media_session import HAS_MEDIA_SESSION
 from ui.widgets.no_scroll_slider import NoScrollSlider
 from ui.widgets.toggle_switch import ToggleSwitch
 from ui.widgets.compact_energy_bar import CompactEnergyBar
@@ -214,6 +216,7 @@ class CompactWindow(QWidget):
         row.addWidget(self.toggle_display)
         self.toggle_audio = ToggleSwitch("오디오")
         self.toggle_audio.toggled.connect(self._on_audio_toggled)
+        self.toggle_audio.setEnabled(HAS_PYAUDIO)
         row.addWidget(self.toggle_audio)
         self.toggle_media = ToggleSwitch("미디어")
         self.toggle_media.toggled.connect(self._on_media_toggled)
@@ -422,7 +425,7 @@ class CompactWindow(QWidget):
         # ★ D=ON → 미러 효과 표시, D=OFF → 색상 효과 표시 (상호 배타)
         self._mirror_effect_container.setVisible(self._display_on)
         self._static_container.setVisible(not self._display_on)
-        self.toggle_media.setEnabled(self._display_on)
+        self.toggle_media.setEnabled(self._display_on and HAS_MEDIA_SESSION)
         self._update_flowing_availability()
         QTimer.singleShot(0, self._fit_height)
 

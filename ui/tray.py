@@ -34,11 +34,15 @@ from PySide6.QtWidgets import QSystemTrayIcon, QMenu
 from PySide6.QtGui import QIcon, QAction, QActionGroup
 from PySide6.QtCore import QTimer, Signal, QObject
 
-try:
-    import keyboard
-    HAS_KEYBOARD = True
-except ImportError:
-    HAS_KEYBOARD = False
+# macOS에서는 keyboard를 import하지 않음 — import만 해도 프로세스가 강제 종료되고
+# (TIS 키 배열을 읽다가 CoreFoundation assertion), 동작하더라도 root 권한이 필요함.
+HAS_KEYBOARD = False
+if sys.platform != "darwin":
+    try:
+        import keyboard
+        HAS_KEYBOARD = True
+    except ImportError:
+        pass
 
 
 class SystemTray(QSystemTrayIcon):

@@ -45,6 +45,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QTimer, QAbstractNativeEventFilter
 from PySide6.QtGui import QIcon
 
+from core.audio_engine import HAS_PYAUDIO
 from core.config import save_config
 from core.device_manager import DeviceManager
 from core.engine_controller import EngineController
@@ -476,6 +477,8 @@ class MainWindow(QMainWindow):
 
     def _on_audio_cycle(self):
         """★ 오디오 모드 순환 핫키 처리."""
+        if not HAS_PYAUDIO:
+            return
         self.tab_control.cycle_audio_mode()
 
         if not self.engine_ctrl.is_running:
@@ -603,6 +606,9 @@ class MainWindow(QMainWindow):
     # ══════════════════════════════════════════════════════════════
 
     def nativeEvent(self, eventType, message):
+        # macOS에서는 message가 NSEvent 포인터이므로 MSG로 읽으면 안 됨
+        if eventType != b"windows_generic_MSG":
+            return super().nativeEvent(eventType, message)
         try:
             msg = ctypes.wintypes.MSG.from_address(int(message))
             if msg.message == 0x8001:

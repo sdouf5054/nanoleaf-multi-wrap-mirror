@@ -58,6 +58,7 @@ DEFAULT_CONFIG = {
     },
     "mirror": {
         "monitor_index": 0,
+        "monitor_id": "auto",       # macOS 전용 — core/display_macos.py 참고
         "target_fps": 36,
         "grid_cols": 64,
         "grid_rows": 32,

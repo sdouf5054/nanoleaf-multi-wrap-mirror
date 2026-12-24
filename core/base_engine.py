@@ -8,7 +8,7 @@
 
 [Refactor] Windows API 격리
 - ctypes.windll 직접 호출 제거
-- core.platform.get_monitor_count / get_primary_resolution 사용
+- core.platform의 함수만 사용 (캡처 대상 모니터 결정 포함)
 - 비-Windows 환경에서도 import 및 테스트 가능
 
 [mss fallback 대응]
@@ -35,7 +35,10 @@ from core.engine_utils import (
     N_ZONES_PER_LED,
     _build_led_zone_map_by_side,
 )
-from core.platform import get_monitor_count, get_primary_resolution
+from core.platform import (
+    AUTO_MONITOR, IS_MACOS,
+    count_target_monitors, get_monitor_resolution, resolve_target_monitor,
+)
 from core.capture_log import clog, enable_capture_log
 
 
@@ -102,6 +105,10 @@ class BaseEngine(QThread):
         self._led_count = config["device"]["led_count"]
         self._audio_device_index = audio_device_index
         self._paused = False
+
+        # ── 캡처 대상 모니터 (macOS 전용, Windows는 항상 None) ──
+        self._configured_monitor = config["mirror"].get("monitor_id", AUTO_MONITOR)
+        self._target_monitor = None
 
         # ── 모니터 워처 ──
         self._expected_monitors = 0
@@ -206,10 +213,40 @@ class BaseEngine(QThread):
         else:
             return base_cols, base_rows
 
+    def _create_capture(self, grid_cols, grid_rows):
+        """OS에 맞는 캡처 백엔드 생성 (시작은 호출자가 함)."""
+        if IS_MACOS:
+            from core.capture_macos import MacScreenCapture
+            self._native_capture = True   # 이미 grid 크기 프레임 → 다운샘플 불필요
+            clog("[engine] using MacScreenCapture: monitor=%s", self._target_monitor)
+            return MacScreenCapture(
+                self._target_monitor,
+                grid_cols=grid_cols, grid_rows=grid_rows,
+                stop_event=self._stop_event,
+            )
+
+        monitor_index = self.config["mirror"]["monitor_index"]
+        try:
+            from native_capture import NativeScreenCapture
+            self._native_capture = True
+            clog("[engine] using NativeScreenCapture")
+            return NativeScreenCapture(
+                monitor_index=monitor_index,
+                grid_cols=grid_cols, grid_rows=grid_rows,
+            )
+        except ImportError:
+            from core.capture import ScreenCapture
+            self._native_capture = False
+            clog("[engine] using dxcam ScreenCapture")
+            capture = ScreenCapture(monitor_index)
+            capture.set_grid_size(grid_cols, grid_rows)   # mss fallback용
+            return capture
+
     def _init_capture(self):
         mirror_cfg = self.config["mirror"]
         target_fps = mirror_cfg["target_fps"]
-        init_res = get_primary_resolution()
+        self._target_monitor = resolve_target_monitor(self._configured_monitor)
+        init_res = get_monitor_resolution(self._target_monitor)
 
         # debug_profile이 켜져 있으면 캡처 로깅 활성화
         if self.config.get("options", {}).get("debug_profile", False):
@@ -225,22 +262,7 @@ class BaseEngine(QThread):
         self._active_grid_rows = grid_rows
         clog("[engine] _init_capture: grid=%dx%d", grid_cols, grid_rows)
         self.status_changed.emit("화면 캡처 초기화...")
-        try:
-            from native_capture import NativeScreenCapture as ScreenCapture
-            self._native_capture = True
-            self._capture = ScreenCapture(
-                monitor_index=mirror_cfg["monitor_index"],
-                grid_cols=grid_cols, grid_rows=grid_rows,
-            )
-            clog("[engine] using NativeScreenCapture")
-        except ImportError:
-            from core.capture import ScreenCapture
-            self._native_capture = False
-            self._capture = ScreenCapture(mirror_cfg["monitor_index"])
-            clog("[engine] using dxcam ScreenCapture")
-        # mss fallback 시 grid 크기 전달
-        if hasattr(self._capture, 'set_grid_size'):
-            self._capture.set_grid_size(grid_cols, grid_rows)
+        self._capture = self._create_capture(grid_cols, grid_rows)
         self._capture.start(target_fps=target_fps)
         clog("[engine] start() 완료: screen=%dx%d, last_frame=%s, mode=%s",
              self._capture.screen_w, self._capture.screen_h,
@@ -307,8 +329,8 @@ class BaseEngine(QThread):
     # ══════════════════════════════════════════════════════════════
 
     def _start_monitor_watcher(self):
-        self._expected_resolution = get_primary_resolution()
-        self._expected_monitors = get_monitor_count()
+        self._expected_resolution = get_monitor_resolution(self._target_monitor)
+        self._expected_monitors = count_target_monitors(self._target_monitor)
         t = threading.Thread(target=self._monitor_watcher_loop, daemon=True)
         t.start()
 
@@ -319,14 +341,24 @@ class BaseEngine(QThread):
     def _monitor_watcher_tick(self):
         if self._stop_event.is_set():
             return
-        current_res = get_primary_resolution()
+        target = resolve_target_monitor(self._configured_monitor, self._target_monitor)
+        if target != self._target_monitor:
+            # 자동 모드에서 외장 모니터가 새로 연결됨 → 그쪽으로 전환
+            clog("[engine] 캡처 대상 변경: %s → %s", self._target_monitor, target)
+            self._target_monitor = target
+            self._expected_monitors = 1
+            self._expected_resolution = get_monitor_resolution(target)
+            self._monitor_disconnected = False
+            self._display_change_flag.set()
+            return
+        current_res = get_monitor_resolution(self._target_monitor)
         if (current_res[0] > 0 and current_res[1] > 0
                 and self._expected_resolution[0] > 0
                 and current_res != self._expected_resolution):
             if not self._display_change_flag.is_set():
                 self._display_change_flag.set()
             self._expected_resolution = current_res
-        current_monitors = get_monitor_count()
+        current_monitors = count_target_monitors(self._target_monitor)
         if (not self._monitor_disconnected
                 and current_monitors < self._expected_monitors):
             self._monitor_disconnected = True
@@ -359,23 +391,23 @@ class BaseEngine(QThread):
             except Exception:
                 pass
             self._capture = None
-        new_res = get_primary_resolution()
+        new_res = get_monitor_resolution(self._target_monitor)
         if new_res[0] <= 0 or new_res[1] <= 0:
-            self.status_changed.emit("디스플레이 변경 — 해상도 조회 실패")
+            # 캡처가 없는 채로 루프를 계속하면 stale 처리에서 엔진이 죽으므로,
+            # 분리된 것으로 두고 워처가 모니터를 다시 찾으면 재초기화한다.
+            self._monitor_disconnected = True
+            try:
+                if self._device is not None:
+                    self._device.turn_off()
+            except HW_ERRORS:
+                pass
+            self.status_changed.emit("모니터를 찾을 수 없음 — LED 대기 중...")
             return
         new_w, new_h = new_res
         new_grid_cols, new_grid_rows = self._resolve_grid_size(new_w, new_h)
         mirror_cfg = self.config["mirror"]
         try:
-            try:
-                from native_capture import NativeScreenCapture as ScreenCapture
-                self._capture = ScreenCapture(
-                    monitor_index=mirror_cfg["monitor_index"],
-                    grid_cols=new_grid_cols, grid_rows=new_grid_rows,
-                )
-            except ImportError:
-                from core.capture import ScreenCapture
-                self._capture = ScreenCapture(mirror_cfg["monitor_index"])
+            self._capture = self._create_capture(new_grid_cols, new_grid_rows)
             self._capture.start(max_wait=10, target_fps=mirror_cfg.get("target_fps", 60))
         except Exception as e:
             self.status_changed.emit(f"캡처 재생성 실패: {e}")
@@ -409,8 +441,8 @@ class BaseEngine(QThread):
             self._swap_params()
             self._init_mode_resources()
             self._init_usb()
-            self._expected_monitors = get_monitor_count()
-            self._expected_resolution = get_primary_resolution()
+            self._expected_monitors = count_target_monitors(self._target_monitor)
+            self._expected_resolution = get_monitor_resolution(self._target_monitor)
         except HW_CONNECT_ERRORS as e:
             self.error.emit(str(e), "critical")
             self._cleanup_partial()

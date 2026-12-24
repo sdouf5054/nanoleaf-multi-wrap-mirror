@@ -1,4 +1,7 @@
 # Nanoleaf Screen Mirror — Dependencies
+#
+# OS별 패키지는 환경 마커로 구분됩니다. Windows와 macOS 모두 같은 명령으로 설치하세요.
+#   pip install -r requirements.txt
 
 # Core
 numpy>=1.24
@@ -9,22 +12,24 @@ Pillow>=10.0
 PySide6>=6.6
 
 # Screen capture
-mss>=9.0
-dxcam                          # DXGI Desktop Duplication (Windows, optional fallback)
+mss>=9.0; sys_platform != "darwin"
+dxcam; sys_platform == "win32"                          # DXGI Desktop Duplication (optional fallback)
+pyobjc-framework-ScreenCaptureKit>=10.0; sys_platform == "darwin"
+pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
 
 # Audio capture (Windows WASAPI Loopback)
-PyAudioWPatch
+PyAudioWPatch; sys_platform == "win32"
 
 # USB HID
 hidapi>=0.14
 
 # System
-keyboard>=0.13
+keyboard>=0.13; sys_platform != "darwin"                # macOS에서는 import만 해도 강제 종료됨
 psutil>=5.9
 
 # Media session (Windows SMTC — album art + playback type)
-winrt-runtime
-winrt-Windows.Media.Control
-winrt-Windows.Storage.Streams
-winrt-Windows.Foundation
-winrt-Windows.Media
+winrt-runtime; sys_platform == "win32"
+winrt-Windows.Media.Control; sys_platform == "win32"
+winrt-Windows.Storage.Streams; sys_platform == "win32"
+winrt-Windows.Foundation; sys_platform == "win32"
+winrt-Windows.Media; sys_platform == "win32"

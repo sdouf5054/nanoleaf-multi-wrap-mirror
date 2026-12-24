@@ -31,6 +31,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QKeySequence
 
 from core.config import save_config
+from core.platform import IS_MACOS
 from ui.dialogs import msg_info, msg_warning
 from styles.palette import current as _pal_current
 
@@ -272,6 +273,15 @@ class OptionsTab(QWidget):
         startup_note.setProperty("role", "hint")
         startup_note.setWordWrap(True)
         startup_layout.addWidget(startup_note); layout.addWidget(startup_group)
+
+        # 아직 macOS용 구현이 없는 옵션 — 저장된 값은 그대로 두고 조작만 막음
+        if IS_MACOS:
+            for group in (hotkey_group, lock_group):
+                group.setTitle(f"{group.title()} (macOS 미지원)")
+                group.setEnabled(False)
+            startup_group.setTitle("시작 설정")
+            self.chk_startup.setText("로그인 시 자동 실행 (macOS 미지원)")
+            self.chk_startup.setEnabled(False)
 
         # 저장
         btn_layout = QHBoxLayout()
