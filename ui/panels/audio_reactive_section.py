@@ -35,7 +35,7 @@ _MODE_TOOLTIPS = {
     "bass_detail": "저음 상세 표시",
     "wave":        "아래에서 위로 퍼짐",
     "dynamic":     "비트에 맞춰 퍼짐",
-    "flowing":     "화면 색 흐름",
+    "flowing":     "미러링의 Flowing 효과가 소리에 반응합니다.\n선택하면 미러링 효과도 Flowing으로 바뀝니다.",
 }
 
 _BASS_ONLY_MODES = {"pulse", "wave", "dynamic"}
@@ -142,9 +142,14 @@ class AudioReactiveSection(QWidget):
         self.wave_speed.setVisible(self.mode == "wave")
         self._zone_box.setVisible(self.mode in _BANDED_MODES)
 
+    def _show_flowing_available(self):
+        self.choice_mode.set_item_enabled("flowing", self._display_enabled)
+        self.choice_mode.set_item_tooltip(
+            "flowing", _MODE_TOOLTIPS["flowing"] if self._display_enabled else "화면 미러링을 켜야 사용할 수 있습니다.")
+
     def set_display_enabled(self, enabled):
         self._display_enabled = enabled
-        self.choice_mode.set_item_enabled("flowing", enabled)
+        self._show_flowing_available()
         if not enabled and self.mode == "flowing":
             self.choice_mode.setCurrentIndex(0)
 
@@ -219,5 +224,5 @@ class AudioReactiveSection(QWidget):
         self.mode = mode
         self._load_mode_params(mode)
         self.choice_mode.set_data(mode)
-        self.choice_mode.set_item_enabled("flowing", self._display_enabled)
+        self._show_flowing_available()
         self._show_used_rows()

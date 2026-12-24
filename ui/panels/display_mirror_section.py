@@ -121,7 +121,9 @@ class DisplayMirrorSection(QWidget):
         layout.addWidget(card)
 
         self.effects = EffectControls([
-            ("기본", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("흐르기", COLOR_EFFECT_FLOWING)])
+            ("기본", COLOR_EFFECT_STATIC), ("그라데이션", GRADIENT), ("Flowing", COLOR_EFFECT_FLOWING)])
+        self.effects.choice.set_item_tooltip(
+            COLOR_EFFECT_FLOWING, "화면에서 추출한 색이 LED를 따라 흐릅니다.\n오디오를 켜면 소리에도 반응합니다.")
         self.effects.effect_changed.connect(self._on_effect_changed)
         self.effects.changed.connect(self.params_changed)
         card.body.addWidget(self.effects)
@@ -136,7 +138,6 @@ class DisplayMirrorSection(QWidget):
         flow.addWidget(self.slider_flow_interval)
         flow.addWidget(self.slider_flow_speed)
         flow.addWidget(form_row("현재 팔레트", self.flow_palette, stretch=True))
-        flow.addWidget(hint("화면에서 추출한 색이 LED를 따라 흐릅니다."))
         card.body.addWidget(self._flow_box)
 
         self._sampling_box = QWidget()
