@@ -28,14 +28,18 @@ class CaptureUnavailableError(OSError):
     """캡처를 시작할 수 없음 — 메시지는 사용자에게 그대로 표시됩니다."""
 
 
+class PermissionDeniedError(CaptureUnavailableError):
+    severity = "permission"           # read by BaseEngine.run, which also runs where this module cannot load
+
+
 def require_permission():
-    """화면 기록 권한이 없으면 시스템에 요청하고 CaptureUnavailableError를 냄."""
+    """화면 기록 권한이 없으면 시스템에 요청하고 PermissionDeniedError를 냄."""
     if Quartz.CGPreflightScreenCaptureAccess():
         return
     # 처음 한 번만 시스템 권한 창이 뜨고, 이후에는 아무 일도 하지 않음
     Quartz.CGRequestScreenCaptureAccess()
     clog("[sck] 화면 기록 권한 없음")
-    raise CaptureUnavailableError(PERMISSION_MESSAGE)
+    raise PermissionDeniedError(PERMISSION_MESSAGE)
 
 
 def describe(error):
@@ -75,7 +79,7 @@ def _call(what, method, cancel, has_result=False):
     error = box["error"]
     if error is not None:
         if error.code() == SCK.SCStreamErrorUserDeclined:
-            raise CaptureUnavailableError(PERMISSION_MESSAGE)
+            raise PermissionDeniedError(PERMISSION_MESSAGE)
         raise CaptureUnavailableError(f"{what} 실패: {describe(error)}")
     return box["result"]
 

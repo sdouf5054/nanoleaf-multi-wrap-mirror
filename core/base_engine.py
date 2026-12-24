@@ -55,7 +55,7 @@ class BaseEngine(QThread):
 
     # ── Qt Signals ──
     fps_updated = Signal(float)
-    error = Signal(str, str)
+    error = Signal(str, str)              # message, "critical" | "permission" | "warning"
     status_changed = Signal(str)
     energy_updated = Signal(float, float, float)
     spectrum_updated = Signal(object)
@@ -459,7 +459,7 @@ class BaseEngine(QThread):
             self._expected_monitors = count_target_monitors(self._target_monitor)
             self._expected_resolution = get_monitor_resolution(self._target_monitor)
         except HW_CONNECT_ERRORS as e:
-            self.error.emit(str(e), "critical")
+            self.error.emit(str(e), getattr(e, "severity", "critical"))
             self._cleanup_partial()
             return
         except Exception as e:

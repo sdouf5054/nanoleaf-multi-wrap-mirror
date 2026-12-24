@@ -443,6 +443,10 @@ QStatusBar::item {{
     border: none;
 }}
 
+QStatusBar QLabel {{
+    background: transparent;
+}}
+
 QSizeGrip {{
     width: 0;
     height: 0;

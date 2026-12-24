@@ -824,6 +824,67 @@ class TestWindowSession(unittest.TestCase):
         self.assertFalse(self.win.tab_options.lbl_hotkey_errors.isHidden())
 
 
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestMissingPermission(unittest.TestCase):
+    def setUp(self):
+        from PySide6.QtWidgets import QApplication
+        self.app = QApplication.instance() or QApplication([])
+        from core import base_engine, sck_macos
+        from ui import main_window
+        for target, name, value in (
+            (sck_macos.Quartz, "CGPreflightScreenCaptureAccess", mock.Mock(return_value=False)),
+            (sck_macos.Quartz, "CGRequestScreenCaptureAccess", mock.Mock()),
+            (base_engine, "NanoleafDevice", mock.Mock()),
+            (base_engine, "count_target_monitors", mock.Mock(return_value=1)),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.object(main_window.QMessageBox, "warning")
+        self.dialog = patcher.start()
+        self.addCleanup(patcher.stop)
+        self.win = main_window.MainWindow(copy.deepcopy(DEFAULT_CONFIG))
+        self.addCleanup(self._close)
+
+    def _close(self):
+        self.win._shutdown()
+        self.win.close()
+
+    def _start(self, display=True, audio=False):
+        tab = self.win.tab_control
+        tab._display_on, tab._audio_on, tab._media_on = display, audio, False
+        self.win.start_engine()
+        self.assertTrue(self.win.lbl_permission.isHidden())
+        deadline = time.monotonic() + 5
+        while self.win.engine_ctrl.is_running and time.monotonic() < deadline:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.app.processEvents()
+
+    def test_notice_stays_after_the_engine_ends_and_no_dialog_opens(self):
+        self.win.show()
+        for display, audio in ((True, False), (False, True)):
+            with self.subTest(display=display, audio=audio):
+                self._start(display, audio)
+                self.assertFalse(self.win.engine_ctrl.is_running)
+                self.assertTrue(self.win.lbl_permission.isVisible())
+        self.dialog.assert_not_called()
+
+    def test_hidden_window_uses_a_tray_notification(self):
+        with mock.patch.object(self.win.tray, "isVisible", return_value=True), \
+             mock.patch.object(self.win.tray, "showMessage") as notification:
+            self._start()
+        notification.assert_called_once()
+        self.assertFalse(self.win.isVisible())
+        self.dialog.assert_not_called()
+
+    def test_other_critical_errors_still_open_a_dialog(self):
+        self.win.show()
+        self.win._on_error("USB 연결 실패", "critical")
+        self.dialog.assert_called_once()
+        self.assertTrue(self.win.lbl_permission.isHidden())
+
+
 def _cover(color):
     """Uncompressed TIFF, as browsers send it."""
     from PIL import Image

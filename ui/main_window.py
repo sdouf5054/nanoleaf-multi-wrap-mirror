@@ -40,7 +40,7 @@ import copy
 
 from PySide6.QtWidgets import (
     QMainWindow, QTabWidget, QMessageBox, QSystemTrayIcon, QApplication,
-    QPushButton,
+    QLabel, QPushButton,
 )
 from PySide6.QtCore import Qt, QTimer, QAbstractNativeEventFilter
 from PySide6.QtGui import QIcon
@@ -57,6 +57,7 @@ from ui.tab_control import ControlTab
 from ui.tab_color import ColorTab
 from ui.tab_setup import SetupTab
 from ui.tab_options import OptionsTab
+from styles.palette import current as _pal_current
 
 # ★ 컴팩트 뷰
 from ui.compact_window import CompactWindow
@@ -64,6 +65,9 @@ from ui.compact_bridge import CompactBridge
 
 if IS_MACOS:
     from core.app_macos import set_dock_icon
+
+_PERMISSION_SETTINGS_URL = (
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
 
 # Windows 메시지 상수
 WM_WTSSESSION_CHANGE = 0x02B1
@@ -162,6 +166,16 @@ class MainWindow(QMainWindow):
         # ── 상태바 ──
         if not start_hidden:
             self.statusBar().showMessage("준비")
+
+        # Status messages are replaced by "대기 중" as soon as the engine ends
+        self.lbl_permission = QLabel(
+            "⚠ 화면 기록 권한 필요 — "
+            f'<a style="color:{_pal_current()["accent_blue"]}" href="{_PERMISSION_SETTINGS_URL}">시스템 설정</a>'
+            "에서 허용한 뒤 앱을 다시 실행하세요"
+        )
+        self.lbl_permission.setOpenExternalLinks(True)
+        self.lbl_permission.hide()
+        self.statusBar().addPermanentWidget(self.lbl_permission)
 
         # ── 시스템 트레이 ──
         opts = config.get("options", {})
@@ -536,9 +550,14 @@ class MainWindow(QMainWindow):
         self.tray.update_status(text)
 
     def _on_error(self, msg, severity="critical"):
-        if severity == "critical":
+        if severity == "permission":
+            self.lbl_permission.setToolTip(msg)
+            self.lbl_permission.show()
+        if severity in ("critical", "permission"):
             if self.isVisible() and not self._start_hidden:
-                QMessageBox.warning(self, "오류", msg)
+                # A dialog would cover the permission prompt that macOS shows at the same time
+                if severity == "critical":
+                    QMessageBox.warning(self, "오류", msg)
             else:
                 if self.tray.isVisible():
                     self.tray.showMessage(
@@ -557,6 +576,8 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(5000, self._restore_status)
 
     def _on_running_changed(self, running):
+        if running:
+            self.lbl_permission.hide()
         self.tray.set_engine_running(running)
         self.tab_control.set_running_state(running)
 
