@@ -1,4 +1,4 @@
-"""미디어 세션 연동 — SMTC 앨범 아트 이미지 프레임 제공 (Windows)
+"""미디어 세션 연동 — 앨범 아트 이미지 프레임 제공 (Windows: SMTC, macOS: media_macos.py)
 
 현재 OS에서 재생 중인 미디어(음악, 영상)의 앨범 커버/썸네일을
 **이미지 프레임**(numpy 배열)으로 제공한다.
@@ -26,7 +26,7 @@
   썸네일을 다시 읽어 갱신된 커버아트를 캐시에 반영.
 
 [의존성]
-winrt 패키지가 없으면 HAS_MEDIA_SESSION = False로 설정되며,
+Windows에서 winrt 패키지가 없으면 HAS_MEDIA_SESSION = False로 설정되며,
 모든 기능이 graceful하게 비활성화된다.
 
     pip install winrt-runtime winrt-Windows.Media.Control \
@@ -51,6 +51,8 @@ import threading
 import time
 import numpy as np
 from typing import Optional
+
+from core.platform import IS_MACOS
 
 # ── optional import: winrt (Windows Media Control) ────────────────
 HAS_MEDIA_SESSION = False
@@ -224,6 +226,15 @@ def _thumbnail_bytes_to_square(raw_bytes, size=128):
         return None
 
 
+if IS_MACOS:
+    from core.media_macos import (
+        get_current_session as _get_current_session,
+        get_media_properties as _get_media_properties,
+        read_thumbnail_bytes as _read_thumbnail_bytes,
+    )
+    HAS_MEDIA_SESSION = True
+
+
 # ══════════════════════════════════════════════════════════════════
 #  MediaFrameProvider
 # ══════════════════════════════════════════════════════════════════
@@ -265,7 +276,7 @@ class MediaFrameProvider:
         # ── ★ 커버아트 재시도 상태 ──
         self._pending_retry_hash: int = 0   # 곡 변경 시 설정, 재시도 완료 시 0
         self._retry_count: int = 0          # 현재 재시도 횟수
-        self._last_thumb_bytes_len: int = 0 # 이전 썸네일 바이트 길이 (변경 감지용)
+        self._last_thumb_bytes: Optional[bytes] = None  # 이전 썸네일 (변경 감지용)
 
         # ── 폴링 스레드 ──
         self._thread: Optional[threading.Thread] = None
@@ -306,7 +317,7 @@ class MediaFrameProvider:
             self._media_hash = 0
             self._pending_retry_hash = 0
             self._retry_count = 0
-            self._last_thumb_bytes_len = 0
+            self._last_thumb_bytes = None
 
     def get_frame(self) -> Optional[np.ndarray]:
         """최신 앨범 아트 프레임 반환.
@@ -441,7 +452,7 @@ class MediaFrameProvider:
                 self._cached_title = title
                 self._cached_artist = artist
                 self._media_hash = new_hash
-                self._last_thumb_bytes_len = len(raw_bytes) if raw_bytes else 0
+                self._last_thumb_bytes = raw_bytes
                 if frame is not None:
                     self._cached_frame = frame
                 if thumbnail is not None:
@@ -467,19 +478,15 @@ class MediaFrameProvider:
                 retry_bytes = await _read_thumbnail_bytes(retry_thumb_ref)
 
                 if retry_bytes is not None:
-                    retry_len = len(retry_bytes)
-
-                    # 이전 시도와 바이트 길이가 다르면 → 썸네일이 갱신됨
-                    # (동일 길이라도 내용이 다를 수 있지만, 길이 변경은
-                    #  곡 변경의 확실한 신호이므로 이것만으로 충분)
-                    if retry_len != self._last_thumb_bytes_len:
+                    # Browsers on macOS send uncompressed TIFF, whose length is the same for every cover
+                    if retry_bytes != self._last_thumb_bytes:
                         new_frame = _thumbnail_bytes_to_frame(
                             retry_bytes, self.grid_cols, self.grid_rows
                         )
                         new_thumb = _thumbnail_bytes_to_square(retry_bytes, 128)
 
                         with self._lock:
-                            self._last_thumb_bytes_len = retry_len
+                            self._last_thumb_bytes = retry_bytes
                             if new_frame is not None:
                                 self._cached_frame = new_frame
                             if new_thumb is not None:
@@ -506,4 +513,4 @@ class MediaFrameProvider:
             self._cached_thumbnail = None
         self._pending_retry_hash = 0
         self._retry_count = 0
-        self._last_thumb_bytes_len = 0
+        self._last_thumb_bytes = None

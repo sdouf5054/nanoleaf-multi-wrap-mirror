@@ -318,7 +318,6 @@ class ControlTab(QWidget):
         if not HAS_MEDIA_SESSION:
             self.toggle_media.setEnabled(False)
             self.toggle_media.setToolTip(
-                "macOS에서는 아직 지원하지 않습니다." if IS_MACOS else
                 "winrt 패키지가 설치되지 않았습니다.\n"
                 "pip install winrt-runtime winrt-Windows.Media.Control "
                 "winrt-Windows.Storage.Streams winrt-Windows.Foundation"

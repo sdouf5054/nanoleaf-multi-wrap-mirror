@@ -4,7 +4,11 @@
 화면 기록 권한이나 실제 LED 스트립은 필요 없습니다.
 """
 
+import asyncio
+import base64
 import copy
+import io
+import json
 import os
 import subprocess
 import sys
@@ -771,6 +775,92 @@ class TestWindowSession(unittest.TestCase):
         self.win.tab_options._update_hotkey_errors()
         self.assertIn("f21", self.win.tab_options.lbl_hotkey_errors.text())
         self.assertFalse(self.win.tab_options.lbl_hotkey_errors.isHidden())
+
+
+def _cover(color):
+    """Uncompressed TIFF, as browsers send it."""
+    from PIL import Image
+    data = io.BytesIO()
+    Image.new("RGB", (50, 50), color).save(data, "TIFF")
+    return data.getvalue()
+
+
+@unittest.skipUnless(IS_MACOS, "macOS 전용")
+class TestMedia(unittest.TestCase):
+    RED, BLUE = _cover((255, 0, 0)), _cover((0, 0, 255))
+
+    def setUp(self):
+        from core import media_macos, media_session
+        self.media = media_macos
+        self.provider = media_session.MediaFrameProvider(grid_cols=64, grid_rows=32)
+        media_macos._last_error = None
+
+    def poll(self, title="", artwork=None, state=1, **run):
+        """One poll of the provider with osascript replaced by the given answer."""
+        answer = title and {
+            "title": title, "artist": "가수", "state": state,
+            "artwork": artwork and base64.b64encode(artwork).decode()}
+        run = run or {"return_value": mock.Mock(stdout=json.dumps(answer or None).encode())}
+        with mock.patch.object(self.media.subprocess, "run", **run):
+            asyncio.run(self.provider._poll_once())
+
+    def color(self):
+        frame = self.provider.get_frame()
+        return None if frame is None else tuple(int(v) for v in frame[16, 32])
+
+    def test_artwork_becomes_a_frame(self):
+        self.poll("노래", self.RED)
+        self.assertEqual(self.provider.get_frame().shape, (32, 64, 3))
+        self.assertEqual(self.color(), (255, 0, 0))
+        self.assertEqual(self.provider.get_thumbnail().shape, (50, 50, 3))
+        info = self.provider.get_media_info()
+        self.assertEqual((info["title"], info["artist"]), ("노래", "가수"))
+
+    def test_late_artwork_of_equal_size_replaces_the_old_one(self):
+        self.assertEqual(len(self.RED), len(self.BLUE))
+        self.poll("first", self.RED)
+        self.poll("second", self.RED)
+        self.poll("second", self.BLUE)
+        self.assertEqual(self.color(), (0, 0, 255))
+
+    def test_artwork_missing_at_first(self):
+        self.poll("song", None)
+        self.assertIsNone(self.color())
+        self.poll("song", self.BLUE)
+        self.assertEqual(self.color(), (0, 0, 255))
+
+    def test_pause_keeps_artwork_and_stop_clears_it(self):
+        self.poll("song", self.RED)
+        self.poll("song", self.RED, state=2)
+        self.assertEqual(self.color(), (255, 0, 0))
+        self.poll("song", self.RED, state=3)
+        self.assertIsNone(self.color())
+
+    def test_no_media_clears_artwork(self):
+        self.poll("song", self.RED)
+        self.poll()
+        self.assertIsNone(self.color())
+        self.assertIsNone(self.provider.get_media_info())
+
+    def test_failure_is_reported_once(self):
+        error = subprocess.CalledProcessError(1, "osascript", stderr=b"no answer")
+        with mock.patch("builtins.print") as printed:
+            self.poll(side_effect=error)
+            self.poll(side_effect=error)
+            printed.assert_called_once()
+            self.assertIn("no answer", printed.call_args.args[0])
+        self.poll(side_effect=subprocess.TimeoutExpired("osascript", 4))
+        self.assertIsNone(self.color())
+
+    def test_real_query_runs(self):
+        """Nothing may be playing, so only the shape of the answer is checked."""
+        answer = self.media._query()
+        if answer is not None:
+            self.assertEqual(set(answer), {"title", "artist", "state", "artwork"})
+
+    def test_ui_enables_media(self):
+        from core.media_session import HAS_MEDIA_SESSION
+        self.assertTrue(HAS_MEDIA_SESSION)
 
 
 class TestNativeEventType(unittest.TestCase):
