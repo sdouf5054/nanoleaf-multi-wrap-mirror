@@ -156,7 +156,6 @@ class UnifiedEngine(BaseEngine):
         # ── 화면 색상 (디스플레이 ON) ──
         self._per_led_colors = None
         self._zone_map = None
-        self._zone_colors = None
         self._prev_zone_dominant = None
 
         # ── 미러링 전용 ──
@@ -618,17 +617,7 @@ class UnifiedEngine(BaseEngine):
                 and self._per_led_colors.sum() > 0):
             if (ep.mirror_n_zones != N_ZONES_PER_LED
                     and self._zone_map is not None):
-                if ep.color_extract_mode == "distinctive":
-                    zone_colors = extract_zone_dominant(
-                        self._per_led_colors, self._zone_map, ep.mirror_n_zones,
-                        prev_zone_colors=self._prev_zone_dominant,
-                        smoothing=0.4, saturation_boost=0.3,
-                    )
-                    self._prev_zone_dominant = zone_colors.copy()
-                else:
-                    zone_colors = per_led_to_zone_colors(
-                        self._per_led_colors, self._zone_map, ep.mirror_n_zones
-                    )
+                zone_colors = self._extract_zone_colors(self._per_led_colors, ep)
                 self._cached_base_colors = zone_colors[self._zone_map]
             else:
                 self._cached_base_colors = self._per_led_colors.copy()
@@ -641,6 +630,54 @@ class UnifiedEngine(BaseEngine):
         self._cached_rainbow = ep.rainbow
         self._cached_base_color_tuple = ep.base_color
         self._cached_color_effect = ep.color_effect
+
+    def _build_animated_base_colors(self, ep, n_bands, now):
+        return build_base_color_array_animated(
+            self._led_band_indices, n_bands, self._clockwise_t, now,
+            color_effect=ep.color_effect,
+            rainbow=ep.rainbow,
+            solid_color=np.array(ep.base_color, dtype=np.float32),
+            gradient_speed=ep.gradient_speed,
+            gradient_hue_range=ep.gradient_hue_range,
+            gradient_sv_range=ep.gradient_sv_range,
+            gradient_phase=self._gradient_phase,
+        )
+
+    def _apply_gradient(self, colors, ep, now):
+        return apply_mirror_gradient_modulation(
+            colors, self._clockwise_t, now,
+            color_effect=ep.color_effect,
+            gradient_speed=ep.gradient_speed,
+            gradient_hue_range=ep.gradient_hue_range,
+            gradient_sv_range=ep.gradient_sv_range,
+            gradient_phase=self._gradient_phase,
+        )
+
+    def _boost_distinctive(self, grid_flat, per_led_colors):
+        per_led_colors, _, self._prev_ambient_color = boost_per_led_vivid(
+            grid_flat, self._weight_matrix, per_led_colors,
+            region_masks=self._vivid_region_masks,
+            blend=0.4, ambient_blend=0.2,
+            prev_ambient_color=self._prev_ambient_color,
+        )
+        per_led_colors = smooth_per_led(
+            per_led_colors, self._prev_per_led_vivid, smoothing=0.5,
+        )
+        self._prev_per_led_vivid = per_led_colors.copy()
+        return per_led_colors
+
+    def _extract_zone_colors(self, per_led_colors, ep):
+        if ep.color_extract_mode != "distinctive":
+            return per_led_to_zone_colors(
+                per_led_colors, self._zone_map, ep.mirror_n_zones
+            )
+        zone_colors = extract_zone_dominant(
+            per_led_colors, self._zone_map, ep.mirror_n_zones,
+            prev_zone_colors=self._prev_zone_dominant,
+            smoothing=0.4, saturation_boost=0.3,
+        )
+        self._prev_zone_dominant = zone_colors.copy()
+        return zone_colors
 
     def _maybe_rebuild_base_colors(self, ep):
         changed = (
@@ -967,34 +1004,10 @@ class UnifiedEngine(BaseEngine):
 
         self._mark_frame_received()
 
-        # ── 해상도 변경 감지 ──
-        if not ep.use_media_frame:
-            try:
-                current_h, current_w = frame.shape[:2]
-            except (AttributeError, ValueError):
-                return None
+        if not ep.use_media_frame and self._capture_size_changed():
+            self._display_change_flag.set()
+            return None
 
-            if not getattr(self, '_native_capture', False):
-                cap_w = getattr(self._capture, 'screen_w', 0)
-                cap_h = getattr(self._capture, 'screen_h', 0)
-                if (cap_w > 0 and cap_h > 0
-                        and (cap_w != self._active_w or cap_h != self._active_h)):
-                    # ★ 추가
-                    clog("[mirror] 해상도 불일치 감지: cap=%dx%d vs active=%dx%d → display_change",
-                        cap_w, cap_h, self._active_w, self._active_h)
-                    self._display_change_flag.set()
-                    return None
-            else:
-                cap_w = self._capture.screen_w
-                cap_h = self._capture.screen_h
-                if (cap_w > 0 and cap_h > 0
-                        and (cap_w != self._active_w or cap_h != self._active_h)):
-                    # ★ 추가
-                    clog("[mirror] 해상도 불일치 감지(native): cap=%dx%d vs active=%dx%d → display_change",
-                        cap_w, cap_h, self._active_w, self._active_h)
-                    self._display_change_flag.set()
-                    return None
-                
         # ── 색상 연산 ──
         _gradient_active = _has_mirror_gradient_effect(
             ep.color_effect, ep.gradient_sv_range, ep.gradient_hue_range
@@ -1004,14 +1017,7 @@ class UnifiedEngine(BaseEngine):
             try:
                 grb_data, raw_preview = self._compute_mirror_zone_colors(frame, ep)
                 if _gradient_active:
-                    raw_preview = apply_mirror_gradient_modulation(
-                        raw_preview, self._clockwise_t, time.monotonic(),
-                        color_effect=ep.color_effect,
-                        gradient_speed=ep.gradient_speed,
-                        gradient_hue_range=ep.gradient_hue_range,
-                        gradient_sv_range=ep.gradient_sv_range,
-                        gradient_phase=self._gradient_phase,
-                    )
+                    raw_preview = self._apply_gradient(raw_preview, ep, time.monotonic())
                     leds_mod = raw_preview.copy()
                     self._mirror_cc.apply(leds_mod)
                     grb_data = leds_to_grb(leds_mod)
@@ -1025,14 +1031,7 @@ class UnifiedEngine(BaseEngine):
                     frame, ep, prev_colors
                 )
                 if _gradient_active:
-                    raw_preview = apply_mirror_gradient_modulation(
-                        raw_preview, self._clockwise_t, time.monotonic(),
-                        color_effect=ep.color_effect,
-                        gradient_speed=ep.gradient_speed,
-                        gradient_hue_range=ep.gradient_hue_range,
-                        gradient_sv_range=ep.gradient_sv_range,
-                        gradient_phase=self._gradient_phase,
-                    )
+                    raw_preview = self._apply_gradient(raw_preview, ep, time.monotonic())
                     leds_mod = raw_preview.copy()
                     self._mirror_cc.apply(leds_mod)
                     grb_data = leds_to_grb(leds_mod)
@@ -1068,14 +1067,7 @@ class UnifiedEngine(BaseEngine):
                 except (ValueError, IndexError):
                     return None
 
-                modulated = apply_mirror_gradient_modulation(
-                    raw_rgb, self._clockwise_t, time.monotonic(),
-                    color_effect=ep.color_effect,
-                    gradient_speed=ep.gradient_speed,
-                    gradient_hue_range=ep.gradient_hue_range,
-                    gradient_sv_range=ep.gradient_sv_range,
-                    gradient_phase=self._gradient_phase,
-                )
+                modulated = self._apply_gradient(raw_rgb, ep, time.monotonic())
 
                 try:
                     grb_data, rgb_colors = pipeline.process_raw(
@@ -1125,26 +1117,9 @@ class UnifiedEngine(BaseEngine):
                  self._grab_none_count, frame.shape)
             self._grab_none_count = 0
 
-        # ── 해상도 변경 감지 (기존과 동일) ──
-        if not ep.use_media_frame:
-            try:
-                current_h, current_w = frame.shape[:2]
-            except (AttributeError, ValueError):
-                return None
-            if not getattr(self, '_native_capture', False):
-                cap_w = getattr(self._capture, 'screen_w', 0)
-                cap_h = getattr(self._capture, 'screen_h', 0)
-                if (cap_w > 0 and cap_h > 0
-                        and (cap_w != self._active_w or cap_h != self._active_h)):
-                    self._display_change_flag.set()
-                    return None
-            else:
-                cap_w = self._capture.screen_w
-                cap_h = self._capture.screen_h
-                if (cap_w > 0 and cap_h > 0
-                        and (cap_w != self._active_w or cap_h != self._active_h)):
-                    self._display_change_flag.set()
-                    return None
+        if not ep.use_media_frame and self._capture_size_changed():
+            self._display_change_flag.set()
+            return None
 
         # ── 화면 색 → per_led_colors (weight_matrix 경로) ──
         try:
@@ -1199,32 +1174,11 @@ class UnifiedEngine(BaseEngine):
     def _compute_mirror_zone_colors(self, frame, ep):
         grid_flat = frame.reshape(-1, 3).astype(np.float32)
         per_led_raw = self._weight_matrix @ grid_flat
-        extract_mode = ep.color_extract_mode
 
-        if extract_mode == "distinctive":
-            per_led_raw, _, self._prev_ambient_color = boost_per_led_vivid(
-                grid_flat, self._weight_matrix, per_led_raw,
-                region_masks=self._vivid_region_masks,
-                blend=0.4, ambient_blend=0.2,
-                prev_ambient_color=self._prev_ambient_color,
-            )
-            per_led_raw = smooth_per_led(
-                per_led_raw, self._prev_per_led_vivid, smoothing=0.5,
-            )
-            self._prev_per_led_vivid = per_led_raw.copy()
+        if ep.color_extract_mode == "distinctive":
+            per_led_raw = self._boost_distinctive(grid_flat, per_led_raw)
 
-        if extract_mode == "distinctive":
-            zone_colors = extract_zone_dominant(
-                per_led_raw, self._zone_map, ep.mirror_n_zones,
-                prev_zone_colors=self._prev_zone_dominant,
-                smoothing=0.4, saturation_boost=0.3,
-            )
-            self._prev_zone_dominant = zone_colors.copy()
-        else:
-            zone_colors = per_led_to_zone_colors(
-                per_led_raw, self._zone_map, ep.mirror_n_zones
-            )
-
+        zone_colors = self._extract_zone_colors(per_led_raw, ep)
         leds = zone_colors[self._zone_map]
         raw_preview = leds.copy()
         raw_preview *= ep.master_brightness
@@ -1236,16 +1190,7 @@ class UnifiedEngine(BaseEngine):
         grid_flat = frame.reshape(-1, 3).astype(np.float32)
         per_led_raw = self._weight_matrix @ grid_flat
 
-        per_led_raw, _, self._prev_ambient_color = boost_per_led_vivid(
-            grid_flat, self._weight_matrix, per_led_raw,
-            region_masks=self._vivid_region_masks,
-            blend=0.4, ambient_blend=0.2,
-            prev_ambient_color=self._prev_ambient_color,
-        )
-        per_led_raw = smooth_per_led(
-            per_led_raw, self._prev_per_led_vivid, smoothing=0.5,
-        )
-        self._prev_per_led_vivid = per_led_raw.copy()
+        per_led_raw = self._boost_distinctive(grid_flat, per_led_raw)
 
         if prev_colors is not None and ep.smoothing_factor > 0:
             s = ep.smoothing_factor
@@ -1257,6 +1202,14 @@ class UnifiedEngine(BaseEngine):
         self._mirror_cc.apply(leds)
         grb_data = leds_to_grb(leds)
         return grb_data, raw_preview, per_led_raw
+
+    def _capture_size_changed(self):
+        cap_w, cap_h = self._capture.screen_w, self._capture.screen_h
+        if cap_w <= 0 or cap_h <= 0 or (cap_w, cap_h) == (self._active_w, self._active_h):
+            return False
+        clog("[mirror] 해상도 불일치 감지: cap=%dx%d vs active=%dx%d → display_change",
+             cap_w, cap_h, self._active_w, self._active_h)
+        return True
 
     def _mark_frame_received(self):
         if self._last_recreate_time > self._last_good_frame_time:
@@ -1274,10 +1227,7 @@ class UnifiedEngine(BaseEngine):
             self.status_changed.emit("캡처 복구 중...")
             self._capture._recreate()
             self._last_recreate_time = time.monotonic()  # recreate can block for seconds
-            new_w = self._capture.screen_w
-            new_h = self._capture.screen_h
-            if (new_w > 0 and new_h > 0
-                    and (new_w != self._active_w or new_h != self._active_h)):
+            if self._capture_size_changed():
                 self._display_change_flag.set()
         return stale_duration
 
@@ -1334,40 +1284,14 @@ class UnifiedEngine(BaseEngine):
                 and frame_count % SCREEN_UPDATE_INTERVAL == 0):
             self._update_screen_colors(ep)
 
+        has_screen_colors = (ep.display_enabled
+                             and self._per_led_colors is not None
+                             and self._per_led_colors.sum() > 0)
         if (ep.color_effect != COLOR_EFFECT_STATIC
                 and ep.color_effect != COLOR_EFFECT_FLOWING  # ★MIRROR-FLOWING: flowing은 제외
-                and not ep.display_enabled):
-            self._cached_base_colors = build_base_color_array_animated(
-                self._led_band_indices,
-                self._audio_engine.n_bands if self._audio_engine else 16,
-                self._clockwise_t,
-                loop_start,
-                color_effect=ep.color_effect,
-                rainbow=ep.rainbow,
-                solid_color=np.array(ep.base_color, dtype=np.float32),
-                gradient_speed=ep.gradient_speed,
-                gradient_hue_range=ep.gradient_hue_range,
-                gradient_sv_range=ep.gradient_sv_range,
-                gradient_phase=self._gradient_phase,
-            )
-
-        if (ep.color_effect != COLOR_EFFECT_STATIC
-                and ep.color_effect != COLOR_EFFECT_FLOWING  # ★MIRROR-FLOWING: flowing은 제외
-                and ep.display_enabled
-                and not (self._per_led_colors is not None
-                         and self._per_led_colors.sum() > 0)):
-            self._cached_base_colors = build_base_color_array_animated(
-                self._led_band_indices,
-                self._audio_engine.n_bands if self._audio_engine else 16,
-                self._clockwise_t,
-                loop_start,
-                color_effect=ep.color_effect,
-                rainbow=ep.rainbow,
-                solid_color=np.array(ep.base_color, dtype=np.float32),
-                gradient_speed=ep.gradient_speed,
-                gradient_hue_range=ep.gradient_hue_range,
-                gradient_sv_range=ep.gradient_sv_range,
-                gradient_phase=self._gradient_phase,
+                and not has_screen_colors):
+            self._cached_base_colors = self._build_animated_base_colors(
+                ep, self._audio_engine.n_bands, loop_start
             )
 
         if (ep.display_enabled
@@ -1375,14 +1299,8 @@ class UnifiedEngine(BaseEngine):
                     ep.color_effect, ep.gradient_sv_range, ep.gradient_hue_range)
                 and self._cached_base_colors is not None
                 and ep.audio_mode != AUDIO_FLOWING):
-            frame_base_colors = apply_mirror_gradient_modulation(
-                self._cached_base_colors.copy(),
-                self._clockwise_t, loop_start,
-                color_effect=ep.color_effect,
-                gradient_speed=ep.gradient_speed,
-                gradient_hue_range=ep.gradient_hue_range,
-                gradient_sv_range=ep.gradient_sv_range,
-                gradient_phase=self._gradient_phase,
+            frame_base_colors = self._apply_gradient(
+                self._cached_base_colors.copy(), ep, loop_start
             )
         else:
             frame_base_colors = self._cached_base_colors
@@ -1526,35 +1444,13 @@ class UnifiedEngine(BaseEngine):
             self._per_led_colors = raw_per_led
 
             if ep.color_extract_mode == "distinctive":
-                self._per_led_colors, _, self._prev_ambient_color = boost_per_led_vivid(
-                    grid_flat, self._weight_matrix,
-                    self._per_led_colors,
-                    region_masks=self._vivid_region_masks,
-                    blend=0.4, ambient_blend=0.2,
-                    prev_ambient_color=self._prev_ambient_color,
+                self._per_led_colors = self._boost_distinctive(
+                    grid_flat, self._per_led_colors
                 )
-                self._per_led_colors = smooth_per_led(
-                    self._per_led_colors,
-                    self._prev_per_led_vivid,
-                    smoothing=0.5,
-                )
-                self._prev_per_led_vivid = self._per_led_colors.copy()
-
-            if (ep.mirror_n_zones != N_ZONES_PER_LED
-                    and self._zone_map is not None):
-                if ep.color_extract_mode == "distinctive":
-                    self._zone_colors = extract_zone_dominant(
-                        self._per_led_colors,
-                        self._zone_map, ep.mirror_n_zones,
-                        prev_zone_colors=self._prev_zone_dominant,
-                        smoothing=0.4, saturation_boost=0.3,
-                    )
-                    self._prev_zone_dominant = self._zone_colors.copy()
-                else:
-                    self._zone_colors = per_led_to_zone_colors(
-                        self._per_led_colors,
-                        self._zone_map, ep.mirror_n_zones,
-                    )
+                if (ep.mirror_n_zones != N_ZONES_PER_LED
+                        and self._zone_map is not None):
+                    # updates _prev_zone_dominant; the rebuild below smooths a second time
+                    self._extract_zone_colors(self._per_led_colors, ep)
 
             self._rebuild_base_colors_for_audio(ep)
 
@@ -1575,20 +1471,7 @@ class UnifiedEngine(BaseEngine):
             raw_rgb = self._cached_base_colors.copy()
             raw_rgb *= ep.master_brightness
         else:
-            raw_rgb = build_base_color_array_animated(
-                self._led_band_indices if self._led_band_indices is not None
-                    else _compute_led_band_mapping(self._perimeter_t, n_bands, ep.zone_weights),
-                n_bands,
-                self._clockwise_t,
-                current_time,
-                color_effect=ep.color_effect,
-                rainbow=ep.rainbow,
-                solid_color=np.array(ep.base_color, dtype=np.float32),
-                gradient_speed=ep.gradient_speed,
-                gradient_hue_range=ep.gradient_hue_range,
-                gradient_sv_range=ep.gradient_sv_range,
-                gradient_phase=self._gradient_phase,
-            )
+            raw_rgb = self._build_animated_base_colors(ep, n_bands, current_time)
             raw_rgb = raw_rgb * ep.master_brightness
 
         leds_out = raw_rgb.copy()

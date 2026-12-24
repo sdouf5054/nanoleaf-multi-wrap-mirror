@@ -53,26 +53,28 @@ def _remap_t(t, zone_weights):
 #  LED 둘레 좌표
 # ══════════════════════════════════════════════════════════════════
 
+def _led_positions_on_grid(config):
+    """Returns (screen_w, screen_h, positions, sides) for a virtual screen with the grid's aspect ratio."""
+    mirror_cfg = config.get("mirror", {})
+    screen_w = mirror_cfg.get("grid_cols", 64) * 40
+    screen_h = mirror_cfg.get("grid_rows", 32) * 40
+    positions, sides = get_led_positions(
+        screen_w, screen_h,
+        config["layout"]["segments"], config["device"]["led_count"],
+        orientation=mirror_cfg.get("orientation", "auto"),
+        portrait_rotation=mirror_cfg.get("portrait_rotation", "cw"),
+    )
+    return screen_w, screen_h, positions, sides
+
+
 def _compute_led_perimeter_t(config):
     """각 LED의 균등 둘레 비율 t(0~1)를 계산.
 
     하단 중앙(0.0) → 좌측은 시계방향 / 우측은 반시계방향으로
     모니터 둘레를 타고 올라가서 → 상단 중앙(1.0)에서 합류.
     """
-    layout_cfg = config["layout"]
-    mirror_cfg = config.get("mirror", {})
-    dev_cfg = config["device"]
-    led_count = dev_cfg["led_count"]
-
-    screen_w = mirror_cfg.get("grid_cols", 64) * 40
-    screen_h = mirror_cfg.get("grid_rows", 32) * 40
-
-    positions, sides = get_led_positions(
-        screen_w, screen_h,
-        layout_cfg["segments"], led_count,
-        orientation=mirror_cfg.get("orientation", "auto"),
-        portrait_rotation=mirror_cfg.get("portrait_rotation", "cw"),
-    )
+    screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
+    led_count = len(positions)
 
     cx = screen_w / 2.0
     half_bottom = screen_w / 2.0
@@ -107,20 +109,8 @@ def _compute_led_clockwise_t(config):
 
     상단 좌측 코너(0.0) → 상단(→) → 우측(↓) → 하단(←) → 좌측(↑) → (1.0)
     """
-    layout_cfg = config["layout"]
-    mirror_cfg = config.get("mirror", {})
-    dev_cfg = config["device"]
-    led_count = dev_cfg["led_count"]
-
-    screen_w = mirror_cfg.get("grid_cols", 64) * 40
-    screen_h = mirror_cfg.get("grid_rows", 32) * 40
-
-    positions, sides = get_led_positions(
-        screen_w, screen_h,
-        layout_cfg["segments"], led_count,
-        orientation=mirror_cfg.get("orientation", "auto"),
-        portrait_rotation=mirror_cfg.get("portrait_rotation", "cw"),
-    )
+    screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
+    led_count = len(positions)
 
     full_perimeter = 2.0 * (screen_w + screen_h)
     if full_perimeter <= 0:
@@ -180,20 +170,8 @@ def _compute_led_band_mapping(perimeter_t, n_bands, zone_weights):
 
 def _build_led_zone_map_by_side(config, n_zones):
     """각 LED가 어느 screen zone에 매핑되는지 계산."""
-    layout_cfg = config["layout"]
-    mirror_cfg = config.get("mirror", {})
-    dev_cfg = config["device"]
-    led_count = dev_cfg["led_count"]
-
-    screen_w = mirror_cfg.get("grid_cols", 64) * 40
-    screen_h = mirror_cfg.get("grid_rows", 32) * 40
-
-    positions, sides = get_led_positions(
-        screen_w, screen_h,
-        layout_cfg["segments"], led_count,
-        orientation=mirror_cfg.get("orientation", "auto"),
-        portrait_rotation=mirror_cfg.get("portrait_rotation", "cw"),
-    )
+    screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
+    led_count = len(positions)
 
     mapping = np.zeros(led_count, dtype=np.int32)
 
@@ -288,20 +266,8 @@ _SIDES = ("bottom", "left", "top", "right")
 
 def compute_side_t_ranges(config):
     """각 면의 clockwise_t 범위를 계산."""
-    layout_cfg = config["layout"]
-    mirror_cfg = config.get("mirror", {})
-    dev_cfg = config["device"]
-    led_count = dev_cfg["led_count"]
-
-    screen_w = mirror_cfg.get("grid_cols", 64) * 40
-    screen_h = mirror_cfg.get("grid_rows", 32) * 40
-
-    positions, sides = get_led_positions(
-        screen_w, screen_h,
-        layout_cfg["segments"], led_count,
-        orientation=mirror_cfg.get("orientation", "auto"),
-        portrait_rotation=mirror_cfg.get("portrait_rotation", "cw"),
-    )
+    screen_w, screen_h, positions, sides = _led_positions_on_grid(config)
+    led_count = len(positions)
 
     cw_t = _compute_led_clockwise_t(config)
 

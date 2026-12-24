@@ -70,42 +70,7 @@ class ColorPipeline:
         grid_flat = grid.reshape(-1, 3).astype(np.float32)
         rgb = self.weight_matrix @ grid_flat
 
-        # 2. 감마 (LUT take)
-        idx = np.clip(rgb, 0, 255).astype(np.uint8)
-        R = np.take(self._lut_r_gamma, idx[:, 0])
-        G = np.take(self._lut_g_gamma, idx[:, 1])
-        B = np.take(self._lut_b_full,  idx[:, 2])
-
-        # 3. 채널 믹싱 (G→R bleed)
-        if self.green_red_bleed > 0:
-            bleed = np.maximum(0, G - R)
-            bleed *= self.green_red_bleed
-            R += bleed
-
-        # 4. WB + 밝기 (R, G만)
-        R *= self._wb_bright_r
-        G *= self._wb_bright_g
-
-        # 5. rgb 배열 재조립
-        rgb[:, 0] = R
-        rgb[:, 1] = G
-        rgb[:, 2] = B
-
-        # 6. 스무딩
-        if prev_colors is not None and self.smoothing_enabled and self.smoothing > 0:
-            rgb *= (1.0 - self.smoothing)
-            rgb += prev_colors * self.smoothing
-
-        # 7. clamp + GRB 변환
-        np.clip(rgb, 0, 255, out=rgb)
-        rgb_u8 = rgb.astype(np.uint8)
-
-        grb = self._grb_buf
-        grb[:, 0] = rgb_u8[:, 1]  # G
-        grb[:, 1] = rgb_u8[:, 0]  # R
-        grb[:, 2] = rgb_u8[:, 2]  # B
-
-        return grb.tobytes(), rgb
+        return self._correct(rgb, prev_colors)
 
     def process_raw(self, raw_rgb, prev_colors=None):
         """이미 weight_matrix를 거친 raw RGB에 보정 파이프라인 적용.
@@ -124,41 +89,43 @@ class ColorPipeline:
         Returns:
             (grb_bytes, rgb_float) — process()와 동일한 형식
         """
-        rgb = raw_rgb.copy()
- 
+        return self._correct(raw_rgb.copy(), prev_colors)
+
+    def _correct(self, rgb, prev_colors):
+        """감마 → 채널 믹싱 → WB·밝기 → 스무딩 → GRB. rgb는 in-place 수정됨."""
         # 2. 감마 (LUT take)
         idx = np.clip(rgb, 0, 255).astype(np.uint8)
         R = np.take(self._lut_r_gamma, idx[:, 0])
         G = np.take(self._lut_g_gamma, idx[:, 1])
         B = np.take(self._lut_b_full,  idx[:, 2])
- 
+
         # 3. 채널 믹싱 (G→R bleed)
         if self.green_red_bleed > 0:
             bleed = np.maximum(0, G - R)
             bleed *= self.green_red_bleed
             R += bleed
- 
+
         # 4. WB + 밝기 (R, G만)
         R *= self._wb_bright_r
         G *= self._wb_bright_g
- 
+
         # 5. rgb 배열 재조립
         rgb[:, 0] = R
         rgb[:, 1] = G
         rgb[:, 2] = B
- 
+
         # 6. 스무딩
         if prev_colors is not None and self.smoothing_enabled and self.smoothing > 0:
             rgb *= (1.0 - self.smoothing)
             rgb += prev_colors * self.smoothing
- 
+
         # 7. clamp + GRB 변환
         np.clip(rgb, 0, 255, out=rgb)
         rgb_u8 = rgb.astype(np.uint8)
- 
+
         grb = self._grb_buf
         grb[:, 0] = rgb_u8[:, 1]  # G
         grb[:, 1] = rgb_u8[:, 0]  # R
         grb[:, 2] = rgb_u8[:, 2]  # B
- 
+
         return grb.tobytes(), rgb
