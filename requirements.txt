@@ -12,8 +12,7 @@ Pillow>=10.0
 PySide6>=6.6
 
 # Screen capture (macOS는 시스템 소리도 ScreenCaptureKit으로 캡처)
-mss>=9.0; sys_platform != "darwin"
-dxcam; sys_platform == "win32"                          # DXGI Desktop Duplication (optional fallback)
+mss>=9.0; sys_platform != "darwin"                      # fast_capture.dll로 캡처할 수 없을 때 사용
 pyobjc-framework-ScreenCaptureKit>=10.0; sys_platform == "darwin"
 pyobjc-framework-Quartz>=10.0; sys_platform == "darwin"
 

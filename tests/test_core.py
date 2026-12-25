@@ -8,7 +8,6 @@ import copy
 import json
 import os
 import tempfile
-import threading
 import time
 import unittest
 
@@ -26,11 +25,6 @@ class TestConstants(unittest.TestCase):
         # ConnectionError는 HW_CONNECT_ERRORS에만
         self.assertIn(ConnectionError, HW_CONNECT_ERRORS)
         self.assertNotIn(ConnectionError, HW_ERRORS)
-
-    def test_stale_thresholds(self):
-        from core.constants import STALE_NONE_THRESHOLD, RECREATE_COOLDOWN
-        self.assertEqual(STALE_NONE_THRESHOLD, 60)
-        self.assertGreater(RECREATE_COOLDOWN, 0)
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -538,67 +532,6 @@ class TestVectorizedRendering(unittest.TestCase):
         self.assertEqual(grb[0], 0)
         self.assertEqual(grb[1], 255)
         self.assertEqual(grb[2], 128)
-
-
-# ══════════════════════════════════════════════════════════════════
-#  capture_base (StaleDetectionMixin)
-# ══════════════════════════════════════════════════════════════════
-
-class _MockCapture(object):
-    """StaleDetectionMixin 테스트용 모킹."""
-
-    def __init__(self):
-        from core.capture_base import StaleDetectionMixin
-        # Mixin 초기화를 수동으로 수행
-        self._init_sd = StaleDetectionMixin._init_stale_detection
-        self._grab_sd = StaleDetectionMixin._grab_with_stale_detection
-        self.last_frame = None
-        self._lock = threading.Lock()
-        self._consecutive_nones = 0
-        self._last_recreate_time = 0.0
-        self._grab_returns = None
-        self._recreate_count = 0
-
-    def _do_grab(self):
-        return self._grab_returns
-
-    def _do_recreate(self):
-        self._recreate_count += 1
-
-
-class TestStaleDetection(unittest.TestCase):
-    def test_returns_frame_on_success(self):
-        from core.capture_base import StaleDetectionMixin
-        cap = _MockCapture()
-        StaleDetectionMixin._init_stale_detection(cap)
-        frame = np.array([1, 2, 3])
-        cap._grab_returns = frame
-        result = StaleDetectionMixin._grab_with_stale_detection(cap)
-        np.testing.assert_array_equal(result, frame)
-        self.assertEqual(cap._consecutive_nones, 0)
-
-    def test_returns_last_frame_on_few_nones(self):
-        from core.capture_base import StaleDetectionMixin
-        from core.constants import STALE_NONE_THRESHOLD
-        cap = _MockCapture()
-        StaleDetectionMixin._init_stale_detection(cap)
-        cap.last_frame = np.array([10, 20, 30])
-        cap._grab_returns = None
-        # 임계값 이하에서는 last_frame 반환
-        for _ in range(STALE_NONE_THRESHOLD):
-            result = StaleDetectionMixin._grab_with_stale_detection(cap)
-            np.testing.assert_array_equal(result, cap.last_frame)
-
-    def test_triggers_recreate_after_threshold(self):
-        from core.capture_base import StaleDetectionMixin
-        from core.constants import STALE_NONE_THRESHOLD
-        cap = _MockCapture()
-        StaleDetectionMixin._init_stale_detection(cap)
-        cap._grab_returns = None
-        # 임계값 초과까지 None 반환
-        for _ in range(STALE_NONE_THRESHOLD + 1):
-            StaleDetectionMixin._grab_with_stale_detection(cap)
-        self.assertEqual(cap._recreate_count, 1)
 
 
 # ══════════════════════════════════════════════════════════════════

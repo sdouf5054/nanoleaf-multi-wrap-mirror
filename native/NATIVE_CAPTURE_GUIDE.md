@@ -95,7 +95,7 @@ mirror.py의 color 파이프라인에서 cv2.resize가 호출되어도
 
 ### 4d. 폴백
 
-DLL 로드에 실패하면 자동으로 기존 dxcam으로 폴백합니다.
+DLL로 캡처할 수 없으면 자동으로 mss(GDI)로 폴백하고, 다시 가능해지면 DLL로 돌아갑니다.
 PyInstaller로 exe 빌드 시에도 fast_capture.dll을
 --add-data로 포함하면 동작합니다.
 

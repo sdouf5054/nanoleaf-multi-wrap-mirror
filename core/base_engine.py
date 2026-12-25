@@ -189,7 +189,6 @@ class BaseEngine(QThread):
         """The caller starts the returned capture."""
         if IS_MACOS:
             from core.capture_macos import MacScreenCapture
-            self._native_capture = True   # frames already have the grid size
             clog("[engine] using MacScreenCapture: monitor=%s", self._target_monitor)
             return MacScreenCapture(
                 self._target_monitor,
@@ -197,22 +196,13 @@ class BaseEngine(QThread):
                 stop_event=self._stop_event,
             )
 
-        monitor_index = self.config["mirror"]["monitor_index"]
-        try:
-            from native_capture import NativeScreenCapture
-            self._native_capture = True
-            clog("[engine] using NativeScreenCapture")
-            return NativeScreenCapture(
-                monitor_index=monitor_index,
-                grid_cols=grid_cols, grid_rows=grid_rows,
-            )
-        except ImportError:
-            from core.capture import ScreenCapture
-            self._native_capture = False
-            clog("[engine] using dxcam ScreenCapture")
-            capture = ScreenCapture(monitor_index)
-            capture.set_grid_size(grid_cols, grid_rows)   # used by the mss fallback
-            return capture
+        from native_capture import NativeScreenCapture
+        clog("[engine] using NativeScreenCapture")
+        return NativeScreenCapture(
+            monitor_index=self.config["mirror"]["monitor_index"],
+            grid_cols=grid_cols, grid_rows=grid_rows,
+            stop_event=self._stop_event,
+        )
 
     def _init_capture(self):
         mirror_cfg = self.config["mirror"]
@@ -235,15 +225,15 @@ class BaseEngine(QThread):
         self.status_changed.emit("화면 캡처 초기화...")
         self._capture = self._create_capture(grid_cols, grid_rows)
         self._capture.start(target_fps=target_fps)
-        clog("[engine] start() 완료: screen=%dx%d, last_frame=%s, mode=%s",
+        clog("[engine] start() 완료: screen=%dx%d, last_frame=%s",
              self._capture.screen_w, self._capture.screen_h,
              "None" if self._capture.last_frame is None
-             else "shape=%s" % (self._capture.last_frame.shape,),
-             getattr(self._capture, '_mode', getattr(self._capture, '_fallback', 'N/A')))
+             else "shape=%s" % (self._capture.last_frame.shape,))
 
         self.status_changed.emit("가중치 행렬 생성...")
-        self._active_w = self._capture.screen_w
-        self._active_h = self._capture.screen_h
+        # On Windows the capture has no size while the desktop cannot be read, and opens later
+        self._active_w = self._capture.screen_w or init_res[0]
+        self._active_h = self._capture.screen_h or init_res[1]
         clog("[engine] active=%dx%d", self._active_w, self._active_h)
         self._weight_matrix = self._build_layout(self._active_w, self._active_h)
 

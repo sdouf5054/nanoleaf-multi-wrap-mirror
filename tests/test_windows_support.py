@@ -1,4 +1,7 @@
-"""Windows support: silence, damaged settings, launch at login, hotkeys, engine shutdown."""
+"""Capture, engine shutdown, silence, damaged settings, launch at login and hotkeys on Windows.
+
+Only the last two need Windows; the others use fakes for the DLL, the LED strip and the sound.
+"""
 
 import copy
 import ctypes
@@ -18,9 +21,108 @@ from PySide6.QtWidgets import QApplication
 _app = QApplication.instance() or QApplication(sys.argv)
 
 import core.config
+import native_capture
 from core.config import DEFAULT_CONFIG
 
 IS_WINDOWS = sys.platform == "win32"
+FRAME = np.full((32, 64, 3), 90, np.uint8)
+
+
+class FakeBackends:
+    """Stands in for FastCapture and MssCapture. The desktop is readable while the flags are True."""
+
+    def __init__(self):
+        self.dll_works = self.mss_works = True
+        self.dll_opened = 0
+        self.frames = []           # new frames that the DLL delivers next
+
+    def open_dll(self, *_args):
+        if not self.dll_works:
+            raise RuntimeError("capture_init failed")
+        self.dll_opened += 1
+        self.frames = [FRAME]      # a new session starts with the whole screen
+        return mock.Mock(screen_w=2560, screen_h=1440, grab_rgb=self._grab_dll)
+
+    def _grab_dll(self):
+        if not self.dll_works:
+            raise native_capture.CaptureLost("access lost")
+        return self.frames.pop(0) if self.frames else None
+
+    def open_mss(self, *_args):
+        def grab():
+            if not self.mss_works:
+                raise OSError("BitBlt failed")
+            return FRAME
+        return mock.Mock(screen_w=2560, screen_h=1440, grab_rgb=grab)
+
+
+class TestScreenCapture(unittest.TestCase):
+    def setUp(self):
+        self.now = 1000.0
+        self.desktop = FakeBackends()
+        stop_event = mock.Mock()
+        stop_event.wait.side_effect = self._wait
+        for target, value in (
+            ("native_capture.FastCapture", self.desktop.open_dll),
+            ("native_capture.time", mock.Mock(monotonic=lambda: self.now)),
+        ):
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = mock.patch.dict(sys.modules, {"core.capture": mock.Mock(MssCapture=self.desktop.open_mss)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.capture = native_capture.NativeScreenCapture(stop_event=stop_event)
+
+    def _wait(self, seconds):
+        self.now += seconds
+        return False
+
+    def grab_for(self, seconds):
+        """Return the results of grab() at 36 fps."""
+        results = []
+        for _ in range(int(seconds * 36)):
+            self.now += 1 / 36
+            results.append(self.capture.grab())
+        return results
+
+    def test_still_screen_keeps_the_session_and_the_last_frame(self):
+        self.assertTrue(self.capture.start())
+        for frame in self.grab_for(120):
+            self.assertIs(frame, FRAME)
+        self.assertEqual(self.desktop.dll_opened, 1)
+
+    def test_lost_desktop_returns_none_until_it_is_back(self):
+        self.capture.start()
+        self.desktop.dll_works = False
+        self.assertEqual({id(f) for f in self.grab_for(20)}, {id(None)})
+        self.desktop.dll_works = True
+        self.assertIs(self.grab_for(1.1)[-1], FRAME)
+
+    def test_start_on_the_lock_screen_recovers_with_the_dll(self):
+        self.desktop.dll_works = self.desktop.mss_works = False
+        self.assertFalse(self.capture.start())
+        self.capture._recreate()
+        self.assertIsNone(self.capture.grab())
+        self.desktop.dll_works = self.desktop.mss_works = True
+        self.assertIs(self.grab_for(1.1)[-1], FRAME)
+        self.assertTrue(self.capture._uses_dll)
+
+    def test_mss_is_replaced_by_the_dll_when_that_works_again(self):
+        self.desktop.dll_works = False
+        self.assertTrue(self.capture.start())
+        self.assertIs(self.capture.grab(), FRAME)
+        self.assertFalse(self.capture._uses_dll)
+        self.desktop.dll_works = True
+        self.assertTrue(all(f is FRAME for f in self.grab_for(native_capture._DLL_RETRY_INTERVAL + 1)))
+        self.assertTrue(self.capture._uses_dll)
+
+    def test_stop_is_final(self):
+        self.capture.start()
+        self.capture.stop()
+        self.capture._recreate()
+        self.assertEqual(set(self.grab_for(5)), {None})
+        self.assertEqual(self.desktop.dll_opened, 1)
 
 
 class TestEngineShutdown(unittest.TestCase):

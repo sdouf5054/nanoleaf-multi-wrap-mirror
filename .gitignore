@@ -8,7 +8,6 @@ NanoleafMirror.lnk
 build/
 dist/
 *.spec
-!nanoleaf_mirror.spec
 !nanoleaf_mirror_native.spec
 !nanoleaf_mirror_macos.spec
 *.manifest

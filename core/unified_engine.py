@@ -161,32 +161,10 @@ class UnifiedEngine(BaseEngine):
         if self._MEDIA_DEBUG:
             self.status_changed.emit(msg)
 
-    def _downsample_if_needed(self, frame):
-        if frame is None:
-            return None
-        if getattr(self, '_native_capture', False):
-            return frame
-        try:
-            h, w = frame.shape[:2]
-        except (AttributeError, ValueError):
-            clog("[mirror] _downsample: frame shape 오류: %s", type(frame))
-            return frame
-        if h == self._active_grid_rows and w == self._active_grid_cols:
-            return frame
-        if not hasattr(self, '_downsample_logged'):
-            clog("[mirror] _downsample: %dx%d → %dx%d", w, h,
-                 self._active_grid_cols, self._active_grid_rows)
-            self._downsample_logged = True
-        return cv2.resize(
-            frame,
-            (self._active_grid_cols, self._active_grid_rows),
-            interpolation=cv2.INTER_LINEAR,
-        )
-
     def _grab_screen(self):
         if self._capture is None:
             return None
-        return self._downsample_if_needed(self._capture.grab())
+        return self._capture.grab()
 
     def _grab_frame(self, ep):
         if ep.use_media_frame and self._media_provider is not None:

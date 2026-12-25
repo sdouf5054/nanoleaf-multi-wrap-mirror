@@ -1,6 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """
-Nanoleaf Screen Mirror — PyInstaller spec (DLL 포함, 개인 사용용)
+Nanoleaf Screen Mirror — PyInstaller spec (Windows)
 
 빌드:
     pyinstaller nanoleaf_mirror_native.spec
@@ -10,7 +10,7 @@ Nanoleaf Screen Mirror — PyInstaller spec (DLL 포함, 개인 사용용)
 
 참고:
     - fast_capture.dll 포함 → 네이티브 DXGI 캡처 (CPU ~1%)
-    - DLL 로드 실패 시 dxcam으로 자동 폴백
+    - DLL로 캡처할 수 없으면 mss로 자동 폴백
     - winrt 패키지는 optional → 누락 시 미디어 연동 비활성 (graceful)
     - --onedir 권장: --onefile은 시작이 느리고 임시 폴더 문제 있음
 """
@@ -38,9 +38,6 @@ a = Analysis(
     ],
     hiddenimports=[
         # ── 필수 ──
-        'dxcam',                 # DLL 실패 시 폴백용
-        'comtypes',              # dxcam 내부 의존
-        'comtypes.stream',
         'pyaudiowpatch',
         'hid',                   # hidapi
         'PIL',
