@@ -11,10 +11,11 @@ from ctypes import wintypes
 
 _POINTER = ctypes.c_void_p
 _ole32 = ctypes.OleDLL("ole32")
-_ole32.CoInitializeEx.restype = ctypes.c_long
 _ole32.CoUninitialize.restype = None
 _ole32.CoTaskMemFree.argtypes = [_POINTER]
 _ole32.CoTaskMemFree.restype = None
+# OleDLL raises an exception for a failed call, even with another restype
+_CoInitializeEx = ctypes.WinDLL("ole32").CoInitializeEx
 
 # From mmdeviceapi.h
 _CLSID_ENUMERATOR = uuid.UUID("BCDE0395-E52F-467C-8E3D-C4579291692E").bytes_le
@@ -76,7 +77,7 @@ def _read(enumerator):
 
 
 def output_devices():
-    initialised = _ole32.CoInitializeEx(None, 0) >= 0      # fails harmlessly if the thread uses another COM mode
+    initialised = _CoInitializeEx(None, 0) >= 0      # fails after PortAudio set another mode, which works as well
     try:
         enumerator = _POINTER()
         _ole32.CoCreateInstance(

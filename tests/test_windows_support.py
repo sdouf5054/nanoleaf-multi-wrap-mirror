@@ -264,6 +264,27 @@ class TestAudioDevices(unittest.TestCase):
         self.assertGreaterEqual(self.changes(source, 20), self.module.DEVICE_RETRY_INTERVAL - 0.1)
 
 
+@unittest.skipUnless(IS_WINDOWS, "Windows only")
+class TestOutputDevices(unittest.TestCase):
+    def test_query_works_in_every_com_mode_of_the_thread(self):
+        from core.audio_devices_windows import output_devices
+        ole32, results = ctypes.WinDLL("ole32"), {}
+
+        def query(mode):
+            if mode is not None:
+                ole32.CoInitializeEx(None, mode)
+            results[mode] = output_devices()
+            if mode is not None:
+                ole32.CoUninitialize()
+
+        for mode in (None, 0, 2):      # not initialised, multithreaded, apartment as after PyAudio()
+            thread = threading.Thread(target=query, args=(mode,))
+            thread.start()
+            thread.join()
+        self.assertEqual(list(results), [None, 0, 2])
+        self.assertEqual(results[2], results[None])
+
+
 class TestLateStrip(unittest.TestCase):
     def setUp(self):
         from core import base_engine, device
