@@ -17,9 +17,11 @@ from PySide6.QtCore import QTimer, Signal
 from PySide6.QtWidgets import QApplication, QComboBox, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 from core import startup_macos
+from core import diagnostics
 from core.audio_engine import list_loopback_devices
 from core.config import DEFAULT_CONFIG, save_config
 from core.platform import IS_MACOS
+from core.version import VERSION
 from styles import load_theme
 from ui.dialogs import msg_warning
 from ui.widgets.form import Card, ChoiceRow, SliderRow, ToggleRow, button, hint, rule, scroll_page, set_role
@@ -110,11 +112,12 @@ def verify_startup_path():
 class OptionsTab(QWidget):
     engine_settings_changed = Signal()
 
-    def __init__(self, config, tray=None, parent=None):
+    def __init__(self, config, tray=None, engine_ctrl=None, parent=None):
         super().__init__(parent)
         self.config = config
         self.opt = config.setdefault("options", {})
         self.tray = tray
+        self._engine_ctrl = engine_ctrl
         self._fps_timer = QTimer(self)
         self._fps_timer.setSingleShot(True)
         self._fps_timer.setInterval(500)
@@ -140,6 +143,7 @@ class OptionsTab(QWidget):
             left.addWidget(self._build_audio_card())
         left.addStretch()
         right.addWidget(self._build_hotkey_card())
+        right.addWidget(self._build_info_card())
         right.addStretch()
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -249,6 +253,16 @@ class OptionsTab(QWidget):
         card.body.addLayout(foot)
         return card
 
+    def _build_info_card(self):
+        card = Card("정보", f"버전 {VERSION}")
+        row = QHBoxLayout()
+        self.lbl_diagnostics = hint("문의할 때 붙여 넣을 내용입니다. 사용자 이름과 곡 제목은 들어가지 않습니다.")
+        row.addWidget(self.lbl_diagnostics, 1)
+        row.addSpacing(12)
+        row.addWidget(button("진단 정보 복사", on_click=self._copy_diagnostics))
+        card.body.addLayout(row)
+        return card
+
     @staticmethod
     def _add_toggle(card, title, text, checked, divider=True):
         if divider:
@@ -293,17 +307,29 @@ class OptionsTab(QWidget):
         self.engine_settings_changed.emit()
 
     def _list_audio_devices(self):
+        devices = list_loopback_devices()
+        old_index = self.opt.pop("audio_device_index", None)      # saved up to version 1.0.2
+        if old_index is not None:
+            self.opt["audio_device"] = next((name for index, name, *_ in devices if index == old_index), None)
+        chosen = self.opt.get("audio_device")
         self.combo_audio_device.clear()
         self.combo_audio_device.addItem("자동 (기본 출력 장치)", None)
-        for index, name, sample_rate, channels in list_loopback_devices():
-            self.combo_audio_device.addItem(f"{name} ({sample_rate}Hz, {channels}ch)", index)
-        chosen = self.combo_audio_device.findData(self.opt.get("audio_device_index"))
-        self.combo_audio_device.setCurrentIndex(max(0, chosen))
-        self.opt["audio_device_index"] = self.combo_audio_device.currentData()      # None if it is gone
+        for _index, name, sample_rate, channels in devices:
+            self.combo_audio_device.addItem(f"{name} ({sample_rate}Hz, {channels}ch)", name)
+        if chosen is not None and self.combo_audio_device.findData(chosen) < 0:
+            self.combo_audio_device.addItem(f"{chosen} (연결 안 됨, 지금은 자동)", chosen)
+        self.combo_audio_device.setCurrentIndex(max(0, self.combo_audio_device.findData(chosen)))
 
     def _on_audio_device_chosen(self, _index):
-        self.opt["audio_device_index"] = self.combo_audio_device.currentData()
+        self.opt["audio_device"] = self.combo_audio_device.currentData()
         self._save_engine_settings()
+
+    # ── Diagnostics ──
+
+    def _copy_diagnostics(self):
+        engine = self._engine_ctrl.engine if self._engine_ctrl is not None else None
+        QApplication.clipboard().setText(diagnostics.report(self.config, engine))
+        self.lbl_diagnostics.setText("복사했습니다. 메시지나 이슈에 붙여 넣으세요.")
 
     # ── Hotkeys ──
 

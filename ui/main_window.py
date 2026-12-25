@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
+from core import diagnostics
 from core.audio_engine import HAS_AUDIO
 from core.config import save_config
 from core.device_manager import DeviceManager
@@ -124,7 +125,7 @@ class MainWindow(QMainWindow):
         self.tab_control = ControlTab(config, engine_ctrl=self.engine_ctrl)
         self.tab_color = ColorTab(config, device_manager=self.device_manager)
         self.tab_setup = SetupTab(config, device_manager=self.device_manager)
-        self.tab_options = OptionsTab(config, tray=self.tray)
+        self.tab_options = OptionsTab(config, tray=self.tray, engine_ctrl=self.engine_ctrl)
         self._build_ui()
 
         self.compact_window = CompactWindow(config)
@@ -305,7 +306,7 @@ class MainWindow(QMainWindow):
     def start_engine(self):
         """Also restarts a running engine."""
         self.device_manager.force_release()
-        self.engine_ctrl.set_audio_device_index(self.config.get("options", {}).get("audio_device_index"))
+        self.engine_ctrl.set_audio_device(self.config.get("options", {}).get("audio_device"))
         self.engine_ctrl.start_engine(initial_params=self.tab_control.build_engine_params())
         last = self.tab_control.last_media_confirmed
         if last and self.engine_ctrl.engine:
@@ -357,6 +358,7 @@ class MainWindow(QMainWindow):
         self.tab_control.update_status(text)
 
     def _on_status_changed(self, text):
+        diagnostics.remember(text)
         self._show_status(text)
         self.tray.update_status(text)
 
@@ -372,6 +374,7 @@ class MainWindow(QMainWindow):
         self.lbl_warning.hide()
 
     def _on_error(self, msg, severity="critical"):
+        diagnostics.remember(f"[{severity}] {msg}")
         if severity == "permission":
             link = f'<a style="color:{current_colors()["warning"]}" href="{_PERMISSION_SETTINGS_URL}">시스템 설정</a>'
             self.lbl_permission.setText(

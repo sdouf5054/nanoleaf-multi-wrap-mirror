@@ -1,7 +1,8 @@
 """System sound capture and FFT band energies.
 
-AudioEngine(device_index, block_size, n_bands, sensitivity, smoothing)
+AudioEngine(device_name, block_size, n_bands, sensitivity, smoothing)
     start() / stop()
+    device_changed(): True when a new AudioEngine should replace this one
     get_band_energies(), get_spectrum(), get_raw_fft()
 list_loopback_devices() -> [(index, name, sample rate, channels)], Windows only
 HAS_AUDIO: False if this system has no usable sound source
@@ -42,11 +43,20 @@ FREQ_MIN = 20                  # Hz
 FREQ_MAX = 16000               # Hz
 ENERGY_SMOOTHING = 0.15        # EMA weight of the previous value
 SILENCE_TIMEOUT = 0.3          # seconds; blocks arrive every 43 ms at 48 kHz
+DEVICE_CHECK_INTERVAL = 1.0    # seconds
+DEVICE_RETRY_INTERVAL = 5.0    # seconds; each attempt stops the LEDs for about 0.1 s
 
 
-def _find_wasapi_loopback(p):
-    """Prefer the loopback of the default output; None if there is no loopback device."""
+# PortAudio is not thread-safe, and reads the devices again only if no other user keeps it initialised
+_portaudio_lock = threading.Lock()
+
+
+def _find_wasapi_loopback(p, name=None):
+    """Prefer the device with this name, then the default output; None if there is no loopback device."""
     try:
+        for dev in p.get_loopback_device_info_generator():
+            if dev["name"] == name:
+                return dev
         wasapi_info = p.get_host_api_info_by_type(pyaudio.paWASAPI)
         default_speakers = p.get_device_info_by_index(
             wasapi_info["defaultOutputDevice"]
@@ -70,14 +80,15 @@ def list_loopback_devices():
         return []
     result = []
     try:
-        p = pyaudio.PyAudio()
-        for i in range(p.get_device_count()):
-            dev = p.get_device_info_by_index(i)
-            if dev.get("isLoopbackDevice", False):
-                sr = int(dev.get("defaultSampleRate", DEFAULT_SAMPLE_RATE))
-                ch = int(dev.get("maxInputChannels", 2))
-                result.append((i, dev["name"], sr, ch))
-        p.terminate()
+        with _portaudio_lock:
+            p = pyaudio.PyAudio()
+            for i in range(p.get_device_count()):
+                dev = p.get_device_info_by_index(i)
+                if dev.get("isLoopbackDevice", False):
+                    sr = int(dev.get("defaultSampleRate", DEFAULT_SAMPLE_RATE))
+                    ch = int(dev.get("maxInputChannels", 2))
+                    result.append((i, dev["name"], sr, ch))
+            p.terminate()
     except Exception:
         pass
     return result
@@ -105,30 +116,43 @@ def _build_log_bands(n_bands, freq_min, freq_max, fft_freqs):
 
 
 class _LoopbackSource:
-    def __init__(self, device_index, block_size, on_block):
+    """Stays silent if there is no output; name is None then."""
+
+    def __init__(self, device_name, block_size, on_block):
         if not HAS_PYAUDIO:
             raise ImportError("PyAudioWPatch가 필요합니다.\npip install PyAudioWPatch")
+        from core.audio_devices_windows import output_devices
+        self._output_devices = output_devices
+        self._opened_with = self._last_seen = output_devices()
+        self._last_check = time.monotonic()
         self._block_size = block_size
         self._on_block = on_block
         self._stream = None
-        self._pa = pyaudio.PyAudio()
+        with _portaudio_lock:
+            self._pa = pyaudio.PyAudio()
 
-        if device_index is not None:
-            info = self._pa.get_device_info_by_index(device_index)
-        else:
-            info = _find_wasapi_loopback(self._pa)
-            if info is None:
-                self._pa.terminate()
-                raise RuntimeError(
-                    "WASAPI Loopback 디바이스를 찾을 수 없습니다.\n"
-                    "pip install PyAudioWPatch 확인."
-                )
-        self.name = info.get("name", "Unknown")
-        self.device_index = int(info["index"])
-        self.sample_rate = int(info["defaultSampleRate"])
-        self._channels = int(info["maxInputChannels"])
+        info = _find_wasapi_loopback(self._pa, device_name) or {}
+        self.name = info.get("name")
+        self.device_index = info.get("index")
+        self.sample_rate = int(info.get("defaultSampleRate", DEFAULT_SAMPLE_RATE))
+        self._channels = info.get("maxInputChannels")
+
+    def has_changed(self):
+        failed = self.name is not None and self._stream is None
+        now = time.monotonic()
+        if now - self._last_check < (DEVICE_RETRY_INTERVAL if failed else DEVICE_CHECK_INTERVAL):
+            return False
+        self._last_check = now
+        # A stream ends by itself if its device is removed, gets a new format or is taken over by another app
+        if failed or (self._stream is not None and not self._stream.is_active()):
+            return True
+        previous, self._last_seen = self._last_seen, self._output_devices()
+        # Bluetooth devices cause several changes while they connect
+        return self._last_seen != self._opened_with and self._last_seen == previous
 
     def start(self):
+        if self.name is None:
+            return
         self._stream = self._pa.open(
             format=pyaudio.paFloat32,
             channels=self._channels,
@@ -149,7 +173,8 @@ class _LoopbackSource:
                 pass
             self._stream = None
         try:
-            self._pa.terminate()
+            with _portaudio_lock:
+                self._pa.terminate()
         except Exception:
             pass
 
@@ -166,16 +191,16 @@ class _LoopbackSource:
         return (None, pyaudio.paContinue)
 
 
-def _create_source(device_index, block_size, on_block):
+def _create_source(device_name, block_size, on_block):
     if IS_MACOS:
         # The system-wide sound is captured, so there is no device to choose
         from core.audio_macos import MacAudioSource
         return MacAudioSource(block_size, on_block)
-    return _LoopbackSource(device_index, block_size, on_block)
+    return _LoopbackSource(device_name, block_size, on_block)
 
 
 class AudioEngine:
-    def __init__(self, device_index=None, block_size=DEFAULT_BLOCK_SIZE,
+    def __init__(self, device_name=None, block_size=DEFAULT_BLOCK_SIZE,
                  n_bands=DEFAULT_N_BANDS, sensitivity=1.0,
                  smoothing=ENERGY_SMOOTHING):
         self.block_size = block_size
@@ -187,7 +212,7 @@ class AudioEngine:
         self.high_sensitivity = sensitivity
 
         self._lock = threading.Lock()
-        self._source = _create_source(device_index, block_size, self._process_block)
+        self._source = _create_source(device_name, block_size, self._process_block)
         self._sample_rate = self._source.sample_rate
 
         self._fft_freqs = np.fft.rfftfreq(block_size, 1.0 / self._sample_rate)
@@ -232,7 +257,12 @@ class AudioEngine:
 
     @property
     def device_name(self):
+        """None if there is no device."""
         return self._source.name
+
+    def device_changed(self):
+        """Call it regularly from the thread that created the engine. On macOS the source handles changes itself."""
+        return not IS_MACOS and self._source.has_changed()
 
     def start(self):
         if self._running:

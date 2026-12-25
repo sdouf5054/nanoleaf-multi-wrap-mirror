@@ -5,7 +5,7 @@ NativeScreenCapture(monitor_index, grid_cols, grid_rows, stop_event)
     grab() -> (rows, cols, 3) uint8 RGB: a new frame, or the last one while the screen is still;
         None while the capture is lost, which it tries to reopen by itself
     _recreate(), stop()
-    screen_w, screen_h, last_frame
+    screen_w, screen_h, last_frame, name
 
 FastCapture(monitor_index, out_width, out_height): the DLL alone. It keeps its state in globals,
     so only one instance can be open at a time.
@@ -127,6 +127,11 @@ class NativeScreenCapture:
         self._backend = None         # FastCapture, MssCapture, or None while the capture is lost
         self._uses_dll = False
         self._last_dll_attempt = 0.0
+
+    @property
+    def name(self):
+        """Capture method that is in use, for bug reports."""
+        return "끊김" if self._backend is None else "DXGI" if self._uses_dll else "GDI"
 
     def start(self, max_wait=30, target_fps=60):
         """Return False if nothing can capture yet; grab() and _recreate() keep trying."""

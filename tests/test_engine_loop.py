@@ -79,21 +79,29 @@ class FakeDevice:
 class FakeAudio:
     n_bands = 16
     fft_freqs = np.linspace(0, 24000, 1025)
+    device_name = "speakers"
+    created = []
+    start_error = None
 
     def __init__(self, **_kwargs):
-        pass
+        self.changed = self.stopped = False
+        self.created.append(self)
 
     def start(self):
-        pass
+        if self.start_error:
+            raise self.start_error
 
     def stop(self):
-        pass
+        self.stopped = True
 
     def get_band_energies(self):
         return {"bass": 0.3, "mid": 0.3, "high": 0.3}
 
     def get_spectrum(self):
         return np.full(16, 0.3)
+
+    def device_changed(self):
+        return self.changed
 
 
 class EngineLoopTest(unittest.TestCase):
@@ -162,6 +170,32 @@ class TestLostCapture(EngineLoopTest):
                 self.run_loop(10, (1, self.lose_capture), (5, self.restore_capture))
                 self.assertIn("캡처 복구 중...", self.statuses)
                 self.assertIn("실행 중", self.statuses[-1])
+
+
+class TestAudioDeviceChange(EngineLoopTest):
+    def setUp(self):
+        super().setUp()
+        FakeAudio.created = []
+        self.errors = []
+        self.make_engine(audio_enabled=True)
+        self.engine.error.connect(lambda *args: self.errors.append(args))
+
+    def change(self):
+        FakeAudio.created[-1].changed = True
+
+    def test_new_device_is_opened_once_and_the_leds_go_on(self):
+        self.run_loop(10, (5, self.change))
+        old, new = FakeAudio.created
+        self.assertTrue(old.stopped)
+        self.assertIs(self.engine._audio_engine, new)
+        self.assertGreater(self.device.frames, 9 * DEFAULT_CONFIG["mirror"]["target_fps"])
+        self.assertEqual(self.errors, [])
+
+    def test_device_that_cannot_be_opened_is_reported_and_the_leds_go_on(self):
+        with mock.patch.object(FakeAudio, "start_error", OSError("in use")):
+            self.run_loop(10, (5, self.change))
+        self.assertEqual([severity for _, severity in self.errors], ["warning"])
+        self.assertGreater(self.device.frames, 9 * DEFAULT_CONFIG["mirror"]["target_fps"])
 
 
 class TestVividRegions(EngineLoopTest):

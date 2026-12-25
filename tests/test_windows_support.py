@@ -1,6 +1,8 @@
-"""Capture, engine shutdown, silence, damaged settings, lock and sleep, launch at login and hotkeys on Windows.
+"""Capture, engine shutdown, silence, sound devices, damaged settings, lock and sleep, launch at login and hotkeys
+on Windows.
 
-Only the last two need Windows; the others use fakes for the DLL, the LED strip, the sound and the messages.
+Only the classes marked "Windows only" need it; the others use fakes for the DLL, the LED strip, the sound and
+the messages.
 """
 
 import copy
@@ -182,6 +184,125 @@ class TestSilence(unittest.TestCase):
             self.now += 0.3
             self.assertEqual(engine.get_band_energies()["bass"], 0)
             self.assertFalse(engine.get_spectrum().any() or engine.get_raw_fft().any())
+
+
+class TestAudioDevices(unittest.TestCase):
+    """_LoopbackSource with a fake PortAudio."""
+
+    def setUp(self):
+        from core import audio_engine
+        self.module, self.now = audio_engine, 1000.0
+        self.outputs = ("a", "a", "b")          # default, then all
+        self.names = ["Speakers", "Headset"]    # the first one is the default output
+        self.active = True
+        for patcher in (
+            mock.patch.object(audio_engine, "pyaudio", mock.Mock(PyAudio=self._portaudio), create=True),
+            mock.patch.object(audio_engine, "HAS_PYAUDIO", True),
+            mock.patch.object(audio_engine, "time", mock.Mock(monotonic=lambda: self.now)),
+            mock.patch.dict(sys.modules, {
+                "core.audio_devices_windows": mock.Mock(output_devices=lambda: self.outputs)}),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def _portaudio(self):
+        loopbacks = [{"index": 10 + i, "name": f"{name} [Loopback]", "isLoopbackDevice": True,
+                      "defaultSampleRate": 96000.0, "maxInputChannels": 2} for i, name in enumerate(self.names)]
+        pa = mock.Mock()
+        pa.get_loopback_device_info_generator.side_effect = lambda: iter(loopbacks)
+        pa.get_device_count.return_value = len(loopbacks)
+        pa.get_host_api_info_by_type.return_value = {"defaultOutputDevice": "default"}
+        pa.get_device_info_by_index.side_effect = lambda i: {"name": self.names[0]} if i == "default" else loopbacks[i]
+        pa.open.return_value.is_active.side_effect = lambda: self.active
+        return pa
+
+    def open(self, name=None):
+        source = self.module._LoopbackSource(name, 2048, mock.Mock())
+        source.start()
+        return source
+
+    def changes(self, source, seconds):
+        """Seconds after which has_changed() is True for the first time, or None."""
+        for i in range(seconds * 10):
+            if source.has_changed():
+                return i / 10
+            self.now += 0.1
+        return None
+
+    def test_chosen_device_or_else_the_default(self):
+        self.assertEqual(self.open().name, "Speakers [Loopback]")
+        self.assertEqual(self.open("Headset [Loopback]").name, "Headset [Loopback]")
+        self.assertEqual(self.open("Unplugged [Loopback]").name, "Speakers [Loopback]")
+        self.assertEqual(self.open().sample_rate, 96000)
+
+    def test_no_output_is_silent_until_one_is_connected(self):
+        self.names, self.outputs = [], (None,)
+        source = self.open()
+        self.assertIsNone(source.name)
+        self.assertIsNone(self.changes(source, 20))
+        self.outputs = ("a", "a")
+        self.assertIsNotNone(self.changes(source, 3))
+
+    def test_other_default_is_noticed_after_it_settles(self):
+        source = self.open()
+        self.assertIsNone(self.changes(source, 20))
+        self.outputs = ("b", "a", "b")
+        self.assertGreaterEqual(self.changes(source, 5), 1)
+
+    def test_ended_stream_is_reopened(self):
+        source = self.open()
+        self.active = False
+        self.assertLessEqual(self.changes(source, 5), 1.1)
+
+    def test_device_that_could_not_be_opened_is_tried_again_later(self):
+        source = self.module._LoopbackSource(None, 2048, mock.Mock())
+        source._pa.open.side_effect = OSError("in use")
+        with self.assertRaises(OSError):
+            source.start()
+        self.assertGreaterEqual(self.changes(source, 20), self.module.DEVICE_RETRY_INTERVAL - 0.1)
+
+
+class TestLateStrip(unittest.TestCase):
+    def setUp(self):
+        from core import base_engine, device
+        self.be, self.hid = base_engine, mock.Mock()
+        self.hid.device.return_value.open.side_effect = OSError("open failed")
+        self.hid.enumerate.return_value = []
+        self.messages = []
+        self.engine = base_engine.BaseEngine(copy.deepcopy(DEFAULT_CONFIG))
+        self.engine.status_changed.connect(self.messages.append)
+        patcher = mock.patch.object(device, "hid", self.hid)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.stop = mock.patch.object(self.engine, "_stop_event").start()
+        self.addCleanup(mock.patch.stopall)
+        self.stop.wait.return_value = False
+
+    def test_engine_waits_for_the_strip(self):
+        self.hid.device.return_value.open.side_effect = [OSError("open failed")] * 3 + [None]
+        self.engine._init_usb()
+        self.assertTrue(self.engine._device.connected)
+        self.assertIn("찾을 수 없습니다", self.messages[1])
+
+    def test_missing_and_occupied_strip_have_different_messages(self):
+        with mock.patch.object(self.be, "_USB_WAIT", 0):
+            with self.assertRaisesRegex(ConnectionError, "USB 케이블"):
+                self.engine._init_usb()
+            self.hid.enumerate.return_value = [{}]
+            with self.assertRaisesRegex(ConnectionError, "다른 앱"):
+                self.engine._init_usb()
+
+    def test_stop_ends_the_waiting(self):
+        self.stop.wait.return_value = True
+        self.engine._init_usb()
+        self.assertEqual(self.hid.device.return_value.open.call_count, 1)
+
+    def test_engine_stopped_while_waiting_does_not_run(self):
+        self.stop.wait.return_value = self.stop.is_set.return_value = True
+        with mock.patch.multiple(self.engine, _init_mode_resources=mock.DEFAULT, _run_loop=mock.DEFAULT) as parts:
+            self.engine.run()
+        parts["_init_mode_resources"].assert_called_once()
+        parts["_run_loop"].assert_not_called()
 
 
 class TestSettingsFile(unittest.TestCase):

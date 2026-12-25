@@ -347,7 +347,7 @@ class TestMacAudio(_FakeStreamCase):
 
     def _engine(self):
         from core.audio_engine import AudioEngine
-        engine = AudioEngine(device_index=7)       # Windows에서 저장된 장치 번호는 무시
+        engine = AudioEngine(device_name="스피커")       # Windows에서 저장된 장치는 무시
         engine.start()
         self.addCleanup(engine.stop)
         return engine

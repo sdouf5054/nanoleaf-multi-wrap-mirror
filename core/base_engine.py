@@ -1,6 +1,6 @@
 """Life cycle shared by the engines: capture, USB device, layout, monitor watcher.
 
-BaseEngine(config, audio_device_index)
+BaseEngine(config, audio_device)
     start() (QThread), stop_engine(), toggle_pause()
     update_params(EngineParams), update_layout_params(...)
     on_display_changed(), on_session_resume()
@@ -32,6 +32,8 @@ from core.platform import (
 )
 from core.capture_log import clog, enable_capture_log
 
+_USB_WAIT = 30.0      # seconds; right after the login the strip can appear late
+
 
 class BaseEngine(QThread):
     """Subclasses set mode and implement _init_mode_resources(), _run_loop() and _cleanup_mode()."""
@@ -45,7 +47,7 @@ class BaseEngine(QThread):
 
     mode: str = ""
 
-    def __init__(self, config, audio_device_index=None):
+    def __init__(self, config, audio_device=None):
         super().__init__()
         self.config = copy.deepcopy(config)
         self._stop_event = threading.Event()
@@ -81,7 +83,7 @@ class BaseEngine(QThread):
         self._active_grid_rows = config["mirror"].get("grid_rows", 32)
 
         self._led_count = config["device"]["led_count"]
-        self._audio_device_index = audio_device_index
+        self._audio_device = audio_device
         self._paused = False
 
         self._configured_monitor = config["mirror"].get("monitor_id", AUTO_MONITOR)
@@ -243,7 +245,17 @@ class BaseEngine(QThread):
         product_id = int(dev_cfg["product_id"], 16)
         self.status_changed.emit("Nanoleaf 연결 중...")
         self._device = NanoleafDevice(vendor_id, product_id, self._led_count, self._stop_event)
-        self._device.connect()
+        deadline = time.monotonic() + _USB_WAIT
+        while True:
+            try:
+                self._device.connect()
+                return
+            except ConnectionError as e:
+                if time.monotonic() >= deadline:
+                    raise
+                self.status_changed.emit(f"{e} 다시 시도하는 중...")
+            if self._stop_event.wait(1.0):
+                return
 
     def _build_layout(self, w, h):
         mirror_cfg = self.config["mirror"]
@@ -399,7 +411,8 @@ class BaseEngine(QThread):
             self._cleanup_partial()
             return
         try:
-            self._run_loop()
+            if not self._stop_event.is_set():      # set if it was stopped before the strip appeared
+                self._run_loop()
         except Exception as e:
             self.error.emit(f"엔진 오류: {e}", "warning")
         finally:

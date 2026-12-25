@@ -162,6 +162,6 @@ class MonitorPreview(QWidget):
         font.setBold(False)
         painter.setFont(font)
         painter.setPen(_DETAIL)
-        painter.drawText(QRectF(room.left(), middle + 1, room.width(), 34),
+        painter.drawText(QRectF(room.left(), middle + 1, room.width(), room.bottom() - middle),
                          Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap,
                          self._detail)

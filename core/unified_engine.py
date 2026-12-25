@@ -1,11 +1,12 @@
 """LED engine for all combinations of the display, audio and media toggles.
 
-UnifiedEngine(config, audio_device_index), interface in BaseEngine
+UnifiedEngine(config, audio_device), interface in BaseEngine
     display off, audio off   static or animated colour
     display on,  audio off   screen colours; effect "flowing" rotates them around the monitor
     display off, audio on    chosen colour with audio reaction
     display on,  audio on    screen colours with audio reaction
     media_detector           read by the UI
+    describe()               lines for core/diagnostics.py
 
 With the media toggle the album art can replace the screen frame; every later step stays
 the same. MediaSourceDetector (media_detect.py) decides which of the two is used.
@@ -113,6 +114,7 @@ class UnifiedEngine(BaseEngine):
         self._mirror_cc = None
         self._last_brightness = -1.0
 
+        self._fps = 0.0
         self._last_good_frame_time = 0.0
         self._last_recreate_time = 0.0
         self._led_turned_off = False
@@ -156,6 +158,19 @@ class UnifiedEngine(BaseEngine):
         self.media_detector = MediaSourceDetector(self._media_debug)
         self._prev_media_toggle_count = 0
         self._prev_media_override = "auto"
+
+    def describe(self):
+        ep, capture, audio, device = self._current_params, self._capture, self._audio_engine, self._device
+        connected = "됨" if device is not None and device.connected else "안 됨"
+        sources = [name for enabled, name in (
+            (ep.display_enabled, "화면"), (ep.audio_enabled, "오디오"), (ep.use_media_frame, "미디어")) if enabled]
+        lines = [f"엔진: {' + '.join(sources) or '색상'}, 효과 {ep.color_effect}, {self._fps:.0f} fps, LED 연결 {connected}"]
+        if capture is not None:
+            lines.append(f"캡처: {capture.name}, {capture.screen_w}×{capture.screen_h}")
+        if audio is not None:
+            state = "출력 장치 없음" if audio.device_name is None else f"{audio.sample_rate} Hz"
+            lines.append(f"소리: {state}, 모드 {ep.audio_mode}")
+        return lines
 
     def _media_debug(self, msg):
         if self._MEDIA_DEBUG:
@@ -238,8 +253,14 @@ class UnifiedEngine(BaseEngine):
     def _init_audio_resources(self, ep):
         self.status_changed.emit("오디오 캡처 초기화...")
         self._audio_monitor_only = False
+        self._open_audio(ep)
+        if ep.display_enabled:
+            self._flow_palette = FlowPalette(n_colors=5)
+            self._flow_last_update = 0.0
+
+    def _open_audio(self, ep):
         self._audio_engine = AudioCapture(
-            device_index=self._audio_device_index,
+            device_name=self._audio_device,
             sensitivity=1.0, smoothing=0.15,
         )
         self._audio_engine.bass_sensitivity = ep.bass_sensitivity
@@ -247,15 +268,24 @@ class UnifiedEngine(BaseEngine):
         self._audio_engine.high_sensitivity = ep.high_sensitivity
         self._audio_engine.start()
         self._init_band_mapping(ep)
-        if ep.display_enabled:
-            self._flow_palette = FlowPalette(n_colors=5)
-            self._flow_last_update = 0.0
+        if self._audio_engine.device_name is None:
+            self.error.emit("소리 출력 장치가 없습니다. 연결하면 소리에 반응합니다.", "warning")
+
+    def _reopen_audio(self, ep):
+        self._audio_engine.stop()
+        if self._audio_monitor_only:
+            self._init_audio_monitor()
+            return
+        try:
+            self._open_audio(ep)
+        except Exception as e:
+            self.error.emit(f"소리 장치를 열 수 없습니다. ({e})", "warning")
 
     def _init_audio_monitor(self):
         self._audio_monitor_only = True
         try:
             self._audio_engine = AudioCapture(
-                device_index=self._audio_device_index,
+                device_name=self._audio_device,
                 sensitivity=1.0, smoothing=0.15,
             )
             self._audio_engine.start()
@@ -439,6 +469,9 @@ class UnifiedEngine(BaseEngine):
                 ep, prev_n_zones, prev_zone_weights, prev_colors,
             )
 
+            if self._audio_engine is not None and self._audio_engine.device_changed():
+                self._reopen_audio(ep)
+
             render_result = self._render_frame(
                 ep, prev_colors, frame_count, loop_start, stop_wait,
             )
@@ -465,6 +498,7 @@ class UnifiedEngine(BaseEngine):
             now = time.monotonic()
             if now - fps_display >= 1.0:
                 fps = frame_count / (now - fps_start) if (now - fps_start) > 0 else 0
+                self._fps = fps
                 self.fps_updated.emit(fps)
                 fps_display = now
 

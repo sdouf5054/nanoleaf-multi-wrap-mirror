@@ -3,7 +3,7 @@
 SetupTab(config, device_manager)
     Signals: request_mirror_stop() before it takes the USB device, saved()
 
-Side effects: a scan lights one LED after another; saving writes config["layout"],
+Side effects: a scan lights one LED after another and the check lights each side; saving writes config["layout"],
 config["device"]["led_count"] and the monitor settings in config["mirror"] to config.json.
 """
 
@@ -15,7 +15,10 @@ from PySide6.QtWidgets import (
 )
 
 from core.config import save_config
-from core.platform import AUTO_MONITOR, IS_MACOS, list_monitor_choices
+from core.layout import get_led_positions
+from core.platform import (
+    AUTO_MONITOR, IS_MACOS, get_monitor_resolution, list_monitor_choices, resolve_target_monitor,
+)
 from ui.dialogs import msg_warning
 from ui.mixins.device_owner import DeviceOwnerMixin
 from ui.widgets.corner_diagram import CORNER_NAMES, CornerDiagram, strip_order
@@ -24,6 +27,8 @@ from ui.widgets.form import Card, ChoiceRow, button, form_row, hint, page_footer
 # Names of the start corners in config.json
 _START_KEYS = {"bl": "좌하 (기본)", "tl": "좌상", "tr": "우상", "br": "우하"}
 _MAX_WRAPS = 5
+# R, G, B; opposite sides also differ for colour-blind users
+_CHECK_COLORS = {"top": (160, 0, 0), "right": (120, 120, 120), "bottom": (0, 0, 160), "left": (0, 160, 0)}
 
 
 def _order_error(values):
@@ -108,6 +113,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         super().__init__(parent)
         self.config = config
         self.scan_thread = None
+        self._checking = False
         self._loading = True
         self._init_device_owner(device_manager)
         self._build_ui()
@@ -190,7 +196,12 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         idle.addWidget(button("자동 스캔", "primary", lambda: self._start_scan(paused=False)))
         idle.addWidget(button("수동", on_click=lambda: self._start_scan(paused=True)))
         idle.addStretch()
+        self.btn_check = button("배치 확인", on_click=self._toggle_check)
+        idle.addWidget(self.btn_check)
         card.body.addWidget(self._scan_idle)
+        self.lbl_check = hint("")
+        self.lbl_check.hide()
+        card.body.addWidget(self.lbl_check)
 
         self._scan_active = QWidget()
         active = QVBoxLayout(self._scan_active)
@@ -248,6 +259,8 @@ class SetupTab(DeviceOwnerMixin, QWidget):
     def showEvent(self, event):
         super().showEvent(event)
         self._list_monitors(self.combo_monitor.currentData())
+        if self._checking and not self.owns_device:      # another page took it
+            self._set_checking(False)
 
     def _list_monitors(self, chosen):
         with QSignalBlocker(self.combo_monitor):
@@ -311,6 +324,8 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         self.btn_revert.setEnabled(changed)
         self._show_segments()
         self._show_state()
+        if self._checking:
+            self._light_sides()
 
     def _is_changed(self):
         return (self._strip(), self._others()) != (self._saved_strip, self._saved_others)
@@ -380,6 +395,7 @@ class SetupTab(DeviceOwnerMixin, QWidget):
             self._toggle_connection()
         if not self.owns_device or self._is_scanning():
             return
+        self._set_checking(False)
         led_count = self.spin_led_count.value()
         with QSignalBlocker(self.spin_current_led):
             self.spin_current_led.setRange(0, led_count - 1)
@@ -428,9 +444,48 @@ class SetupTab(DeviceOwnerMixin, QWidget):
         self.diagram.set_target(following if following < len(self.diagram.values()) else None)
         self._show_target()
 
+    # ── Check ──
+
+    def _toggle_check(self):
+        if self._checking:
+            self._set_checking(False)
+            if self.owns_device:
+                self.dm.device.turn_off()
+            return
+        if not self.owns_device:
+            self._toggle_connection()
+        if self.owns_device:
+            self._set_checking(True)
+            self._light_sides()
+
+    def _set_checking(self, checking):
+        self._checking = checking
+        self.btn_check.setText("확인 끝내기" if checking else "배치 확인")
+        self.lbl_check.setVisible(checking)
+
+    def _light_sides(self):
+        """Lights the LEDs of each side of the picture in its own colour, also before saving."""
+        segments, error = self._segments()
+        if error or not self.owns_device:
+            self.lbl_check.setText(error or "LED 연결이 끊겼습니다.")
+            return
+        self.lbl_check.setText(
+            "앞에서 볼 때 위 빨강, 오른쪽 흰색, 아래 파랑, 왼쪽 초록이면 맞습니다. 번호를 바꾸면 바로 반영됩니다.")
+        width, height = get_monitor_resolution(resolve_target_monitor(self.combo_monitor.currentData()))
+        _, sides = get_led_positions(
+            width or 16, height or 9, segments, self.spin_led_count.value(),
+            orientation=self.combo_orientation.currentData(), portrait_rotation=self.choice_rotation.currentData())
+        data = bytearray()
+        for side in sides:
+            r, g, b = _CHECK_COLORS.get(side, (0, 0, 0))
+            data += bytes((g, r, b))
+        self.dm.device.send_rgb(bytes(data))
+
     # ── Device ──
 
     def _show_connection(self, connected):
+        if not connected:
+            self._set_checking(False)
         self.btn_connect.setText("연결 해제" if connected else "LED 연결")
         self._show_state()
 

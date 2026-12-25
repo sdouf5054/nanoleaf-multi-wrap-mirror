@@ -2,7 +2,7 @@
 
 EngineController(config)
     start_engine(mode, initial_params), stop_engine(wait_ms), stop_engine_sync(), toggle_pause()
-    set_params(EngineParams), update_layout_params(...), set_audio_device_index(index)
+    set_params(EngineParams), update_layout_params(...), set_audio_device(name)
     on_display_changed(), on_session_resume()
     is_running, current_mode, engine
     Signals: those of BaseEngine, engine_started, engine_stopped, running_changed
@@ -31,7 +31,7 @@ class EngineController(QObject):
         self.config = config
         self._engine = None
         self._current_mode = "unified"
-        self._audio_device_index = None
+        self._audio_device = None
         # Qt aborts the process if a QThread object is deleted while its thread still runs
         self._unfinished = []
 
@@ -47,8 +47,9 @@ class EngineController(QObject):
     def engine(self):
         return self._engine
 
-    def set_audio_device_index(self, index):
-        self._audio_device_index = index
+    def set_audio_device(self, name):
+        """None follows the default output."""
+        self._audio_device = name
 
     def start_engine(self, mode=None, initial_params=None):
         """mode is only a label for current_mode and engine_started; UnifiedEngine always runs."""
@@ -64,7 +65,7 @@ class EngineController(QObject):
 
         engine = UnifiedEngine(
             self.config,
-            audio_device_index=self._audio_device_index,
+            audio_device=self._audio_device,
         )
 
         if initial_params is not None:

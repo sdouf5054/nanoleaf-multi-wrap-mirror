@@ -1,7 +1,8 @@
 """USB HID connection to a Nanoleaf light strip.
 
+find_strips(device_config) -> names and USB ids of all connected devices of the vendor
 NanoleafDevice(vendor_id, product_id, led_count, stop_event)
-    connect() raises ConnectionError on failure
+    connect() raises ConnectionError on failure, with a message for the user
     send_rgb(grb_data): 3 bytes per LED in the order G, R, B
     set_all_color(r, g, b), turn_off(), disconnect(), force_reconnect()
     connected: False after a failed reconnection
@@ -33,6 +34,13 @@ RECONNECT_COOLDOWN = 1.0
 MAX_RECONNECT_ATTEMPTS = 10
 
 
+def find_strips(device_config):
+    if hid is None:
+        return []
+    found = hid.enumerate(int(device_config["vendor_id"], 16))
+    return sorted({f"{d['product_string']} ({d['vendor_id']:04X}:{d['product_id']:04X})" for d in found})
+
+
 class NanoleafDevice:
     def __init__(self, vendor_id=0x37FA, product_id=0x8202, led_count=75, stop_event=None):
         """stop_event: threading.Event that aborts a reconnection"""
@@ -58,7 +66,11 @@ class NanoleafDevice:
             return True
         except HW_ERRORS as e:
             self.connected = False
-            raise ConnectionError(f"Nanoleaf 연결 실패: {e}")
+            self.device.close()
+            if not hid.enumerate(self.vendor_id, self.product_id):
+                raise ConnectionError("LED 스트립을 찾을 수 없습니다. USB 케이블을 확인하세요.") from e
+            raise ConnectionError(
+                f"LED 스트립을 열 수 없습니다. Nanoleaf Desktop처럼 LED를 쓰는 다른 앱을 종료하세요. ({e})") from e
 
     def _cmd_blocking(self, cmd, payload=b""):
         msg = struct.pack(">BH", cmd, len(payload)) + payload

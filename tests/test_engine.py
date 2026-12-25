@@ -211,12 +211,12 @@ class TestEngineController(unittest.TestCase):
         self.assertFalse(ctrl.is_running)
         self.assertEqual(ctrl.current_mode, "unified")
 
-    def test_set_audio_device_index(self):
+    def test_set_audio_device(self):
         from core.engine_controller import EngineController
         from core.config import DEFAULT_CONFIG
         ctrl = EngineController(DEFAULT_CONFIG)
-        ctrl.set_audio_device_index(3)
-        self.assertEqual(ctrl._audio_device_index, 3)
+        ctrl.set_audio_device("스피커")
+        self.assertEqual(ctrl._audio_device, "스피커")
 
     def test_stop_engine_sync_when_no_engine(self):
         """엔진 없을 때 stop_engine_sync는 에러 없이 완료."""

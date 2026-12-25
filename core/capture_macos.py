@@ -2,7 +2,7 @@
 
 MacScreenCapture has the interface of NativeScreenCapture:
     start(), grab() -> (rows, cols, 3) uint8 RGB, _recreate(), stop()
-    screen_w, screen_h, last_frame
+    screen_w, screen_h, last_frame, name
 
 The system scales the image and pushes frames; grab() only returns the latest one.
 No frames arrive while the screen is still, so a dead session is recognised by the
@@ -60,6 +60,8 @@ def pixel_buffer_to_rgb(pixel_buffer, cols, rows):
 
 
 class MacScreenCapture:
+    name = "ScreenCaptureKit"
+
     def __init__(self, monitor_id, grid_cols=64, grid_rows=32, stop_event=None):
         """Args:
             monitor_id: result of core.platform.resolve_target_monitor()

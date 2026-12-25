@@ -18,6 +18,7 @@ from PySide6.QtCore import QObject
 _app = QApplication.instance() or QApplication(sys.argv)
 
 from core.config import DEFAULT_CONFIG
+from core.platform import IS_MACOS
 
 
 # ══════════════════════════════════════════════════════════════════
@@ -400,6 +401,33 @@ class TestOptionsPage(unittest.TestCase):
         self.assertFalse(options["tray_enabled"])
         self.assertFalse(options["minimize_to_tray"])
 
+    def test_sound_device_is_remembered_by_name(self):
+        if IS_MACOS:
+            self.skipTest("no choice of a device")
+        options = self.config["options"]
+        with mock.patch("ui.tab_options.list_loopback_devices",
+                        return_value=[(37, "Speakers", 48000, 2), (38, "Headset", 96000, 2)]):
+            options["audio_device_index"] = 38      # from version 1.0.2
+            self.tab._list_audio_devices()
+        self.assertEqual(options["audio_device"], "Headset")
+        self.assertNotIn("audio_device_index", options)
+        with mock.patch("ui.tab_options.list_loopback_devices", return_value=[(37, "Speakers", 48000, 2)]):
+            self.tab._list_audio_devices()
+        self.assertEqual(options["audio_device"], "Headset")
+        self.assertEqual(self.tab.combo_audio_device.currentData(), "Headset")
+        self.assertIn("연결 안 됨", self.tab.combo_audio_device.currentText())
+
+    def test_diagnostics_contain_the_problem_but_no_personal_names(self):
+        self.config["options"]["audio_device"] = "Kim's AirPods"
+        self.win._on_error(f"cannot read {os.path.expanduser('~')}{os.sep}file", "warning")
+        with mock.patch("ui.tab_options.QApplication.clipboard") as clipboard:
+            self.tab._copy_diagnostics()
+        text = clipboard.return_value.setText.call_args.args[0]
+        self.assertIn(f"[warning] cannot read ~{os.sep}file", text)
+        self.assertIn("엔진: 꺼짐", text)
+        for private in ("AirPods", os.path.expanduser("~")):
+            self.assertNotIn(private, text)
+
 
 # ══════════════════════════════════════════════════════════════════
 #  LED 설정 화면
@@ -473,6 +501,30 @@ class TestSetupPage(unittest.TestCase):
         _app.processEvents()
         self.assertFalse(self.tab._scan_idle.isHidden())
         self.tab.dm.device.turn_off.assert_called_once()
+
+    def test_check_lights_each_side_and_follows_changes(self):
+        self.tab.dm = mock.Mock(is_connected=True, owner="setup_tab")
+        send = self.tab.dm.device.send_rgb
+
+        def colors():
+            """R, G, B of the LEDs in the middle of the four segments 74-56-37-19-0."""
+            grb = send.call_args.args[0]
+            self.assertEqual(len(grb), 75 * 3)
+            return [(grb[i * 3 + 1], grb[i * 3], grb[i * 3 + 2]) for i in (65, 46, 28, 9)]
+
+        top, right, bottom, left = (160, 0, 0), (120, 120, 120), (0, 0, 160), (0, 160, 0)
+        self.tab._toggle_check()
+        self.assertEqual(colors(), [left, top, right, bottom])
+        self._choose("tr", "ccw")
+        self.assertEqual(colors(), [top, left, bottom, right])
+        self.assertTrue(self.tab.btn_save.isEnabled())
+
+        self.tab.diagram.set_values([74, 56, None, 19, 0])
+        self.tab._on_changed()
+        self.assertIn("비어 있습니다", self.tab.lbl_check.text())
+        self.tab._toggle_check()
+        self.tab.dm.device.turn_off.assert_called_once()
+        self.assertTrue(self.tab.lbl_check.isHidden())
 
 
 if __name__ == "__main__":

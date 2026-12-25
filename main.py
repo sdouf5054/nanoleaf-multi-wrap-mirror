@@ -47,6 +47,7 @@ def _qt_message_handler(mode, _context, message):
 qInstallMessageHandler(_qt_message_handler)
 QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
+from core import diagnostics
 from core.config import load_config
 from styles import load_theme
 from ui.main_window import MainWindow
@@ -88,6 +89,7 @@ def _set_icon(app):
 
 def main():
     _exit_if_running_on_windows()
+    diagnostics.install()
     start_to_tray = "--startup" in sys.argv
     try:
         # Without its own id the taskbar shows the icon of python.exe
