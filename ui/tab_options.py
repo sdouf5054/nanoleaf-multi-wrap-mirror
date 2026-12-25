@@ -10,6 +10,7 @@ registry key or LaunchAgent for the launch at login, and registers the hotkeys a
 """
 
 import os
+import re
 import sys
 
 from PySide6.QtCore import QTimer, Signal
@@ -26,6 +27,7 @@ from ui.widgets.hotkey_edit import HotkeyEdit
 from ui.widgets.toggle_switch import ToggleSwitch
 
 _REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_REG_APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 _REG_NAME = "NanoleafMirror"
 _MAX_FPS = 36
 
@@ -42,22 +44,33 @@ def _startup_command():
     return f'"{pythonw}" "{os.path.join(root, "main.py")}" --startup'
 
 
-def _registered_command():
+def _read_registry(path):
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_READ) as key:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ) as key:
             return winreg.QueryValueEx(key, _REG_NAME)[0]
     except Exception:
         return None
 
 
+def _delete_registry(path):
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, _REG_NAME)
+    except Exception:
+        pass
+
+
 def _is_startup_registered():
-    return startup_macos.is_registered() if IS_MACOS else _registered_command() is not None
-
-
-def _register_startup():
     if IS_MACOS:
-        return startup_macos.register()
+        return startup_macos.is_registered()
+    # Task Manager turns an entry off with an odd first byte here and leaves the Run key as it is
+    approval = _read_registry(_REG_APPROVED_KEY)
+    return _read_registry(_REG_KEY) is not None and not (approval and approval[0] & 1)
+
+
+def _write_startup_command():
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
@@ -67,25 +80,31 @@ def _register_startup():
         return False
 
 
+def _register_startup():
+    if IS_MACOS:
+        return startup_macos.register()
+    _delete_registry(_REG_APPROVED_KEY)      # it would keep an entry off that was turned off in Task Manager
+    return _write_startup_command()
+
+
 def _unregister_startup():
     if IS_MACOS:
         startup_macos.unregister()
-        return
-    try:
-        import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, _REG_NAME)
-    except Exception:
-        pass
+    else:
+        _delete_registry(_REG_KEY)
 
 
 def verify_startup_path():
     if IS_MACOS:
         startup_macos.verify()
         return
-    registered = _registered_command()
-    if registered is not None and registered.lower() != _startup_command().lower():
-        _register_startup()
+    registered = _read_registry(_REG_KEY)
+    if registered is None or registered.lower() == _startup_command().lower():
+        return
+    # A run from source leaves the entry of an installed app alone
+    is_missing = not all(os.path.exists(path) for path in re.findall(r'"([^"]+)"', registered))
+    if getattr(sys, "frozen", False) or is_missing:
+        _write_startup_command()
 
 
 class OptionsTab(QWidget):

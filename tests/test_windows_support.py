@@ -1,4 +1,4 @@
-"""Windows support: silence, damaged settings."""
+"""Windows support: silence, damaged settings, launch at login."""
 
 import copy
 import ctypes
@@ -59,6 +59,63 @@ class TestSettingsFile(unittest.TestCase):
         with mock.patch("core.config.json.dump", side_effect=OSError("disk full")):
             core.config.save_config(DEFAULT_CONFIG)
         self.assertEqual(core.config.load_config()["device"]["led_count"], 42)
+
+
+@unittest.skipUnless(IS_WINDOWS, "Windows only")
+class TestStartup(unittest.TestCase):
+    """Uses its own registry keys instead of the real ones."""
+
+    ROOT = r"Software\NanoleafMirrorTest"
+    ENABLED, DISABLED = b"\x02" + bytes(11), b"\x03" + bytes(11)
+
+    def setUp(self):
+        import winreg
+        from ui import tab_options
+        self.winreg, self.options = winreg, tab_options
+        self.run, self.approved = self.ROOT + r"\Run", self.ROOT + r"\Approved"
+        for path in (self.run, self.approved):
+            winreg.CreateKey(winreg.HKEY_CURRENT_USER, path)
+        for path in (self.ROOT, self.approved, self.run):
+            self.addCleanup(winreg.DeleteKey, winreg.HKEY_CURRENT_USER, path)
+        for name, path in (("_REG_KEY", self.run), ("_REG_APPROVED_KEY", self.approved)):
+            patcher = mock.patch.object(tab_options, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def write(self, path, value):
+        kind = self.winreg.REG_BINARY if isinstance(value, bytes) else self.winreg.REG_SZ
+        with self.winreg.OpenKey(self.winreg.HKEY_CURRENT_USER, path, 0, self.winreg.KEY_SET_VALUE) as key:
+            self.winreg.SetValueEx(key, self.options._REG_NAME, 0, kind, value)
+
+    def test_entry_turned_off_in_task_manager_counts_as_off_and_can_be_turned_on(self):
+        self.assertFalse(self.options._is_startup_registered())
+        self.assertTrue(self.options._register_startup())
+        self.assertTrue(self.options._is_startup_registered())
+        self.write(self.approved, self.ENABLED)
+        self.assertTrue(self.options._is_startup_registered())
+        self.write(self.approved, self.DISABLED)
+        self.assertFalse(self.options._is_startup_registered())
+        self.options._register_startup()
+        self.assertTrue(self.options._is_startup_registered())
+        self.options._unregister_startup()
+        self.assertFalse(self.options._is_startup_registered())
+
+    def test_source_run_only_replaces_a_missing_program(self):
+        installed = f'"{sys.executable}" --startup'      # any existing file
+        self.write(self.run, installed)
+        self.options.verify_startup_path()
+        self.assertEqual(self.options._read_registry(self.run), installed)
+        self.write(self.run, r'"C:\gone\NanoleafMirror.exe" --startup')
+        self.options.verify_startup_path()
+        self.assertEqual(self.options._read_registry(self.run), self.options._startup_command())
+
+    def test_installed_app_takes_over_but_stays_off(self):
+        self.write(self.run, f'"{__file__}" --startup')
+        self.write(self.approved, self.DISABLED)
+        with mock.patch.object(sys, "frozen", True, create=True):
+            self.options.verify_startup_path()
+            self.assertEqual(self.options._read_registry(self.run), self.options._startup_command())
+        self.assertFalse(self.options._is_startup_registered())
 
 
 if __name__ == "__main__":
