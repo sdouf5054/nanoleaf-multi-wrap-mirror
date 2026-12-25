@@ -1,15 +1,17 @@
 """USB HID connection to a Nanoleaf light strip.
 
-NanoleafDevice(vendor_id, product_id, led_count)
+NanoleafDevice(vendor_id, product_id, led_count, stop_event)
     connect() raises ConnectionError on failure
     send_rgb(grb_data): 3 bytes per LED in the order G, R, B
     set_all_color(r, g, b), turn_off(), disconnect(), force_reconnect()
     connected: False after a failed reconnection
 
-send_rgb() reconnects after repeated failures and can then block for more than 10 seconds.
+send_rgb() reconnects after repeated failures and can then block for more than 10 seconds,
+unless stop_event is set.
 """
 
 import struct
+import threading
 import time
 
 try:
@@ -32,7 +34,8 @@ MAX_RECONNECT_ATTEMPTS = 10
 
 
 class NanoleafDevice:
-    def __init__(self, vendor_id=0x37FA, product_id=0x8202, led_count=75):
+    def __init__(self, vendor_id=0x37FA, product_id=0x8202, led_count=75, stop_event=None):
+        """stop_event: threading.Event that aborts a reconnection"""
         if hid is None:
             raise ImportError("hidapi가 필요합니다.\npip install hidapi")
         self.vendor_id = vendor_id
@@ -42,6 +45,7 @@ class NanoleafDevice:
         self.connected = False
         self._consecutive_failures = 0
         self._last_reconnect_time = 0.0
+        self._stop_event = stop_event or threading.Event()
 
     def connect(self):
         try:
@@ -99,6 +103,7 @@ class NanoleafDevice:
         if now - self._last_reconnect_time < RECONNECT_COOLDOWN:
             return
         self._last_reconnect_time = now
+        self.connected = False
 
         try:
             self.device.close()
@@ -107,7 +112,8 @@ class NanoleafDevice:
 
         for attempt in range(MAX_RECONNECT_ATTEMPTS):
             delay = min(0.5 + attempt * 0.2, 2.0)
-            time.sleep(delay)
+            if self._stop_event.wait(delay):
+                return
 
             try:
                 self.device = hid.device()
@@ -125,19 +131,10 @@ class NanoleafDevice:
                     pass
                 continue
 
-        self.connected = False
-
     def force_reconnect(self):
         """Ignores the cooldown. Can block for more than 10 seconds."""
         self._last_reconnect_time = 0.0
         self._consecutive_failures = 0
-        self.connected = False
-
-        try:
-            self.device.close()
-        except HW_ERRORS:
-            pass
-
         self._try_reconnect()
 
     def set_all_color(self, r, g, b):

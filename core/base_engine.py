@@ -252,7 +252,7 @@ class BaseEngine(QThread):
         vendor_id = int(dev_cfg["vendor_id"], 16)
         product_id = int(dev_cfg["product_id"], 16)
         self.status_changed.emit("Nanoleaf 연결 중...")
-        self._device = NanoleafDevice(vendor_id, product_id, self._led_count)
+        self._device = NanoleafDevice(vendor_id, product_id, self._led_count, self._stop_event)
         self._device.connect()
 
     def _build_layout(self, w, h):

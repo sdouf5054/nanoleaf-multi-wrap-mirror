@@ -1,4 +1,4 @@
-"""Windows support: silence, damaged settings, launch at login, hotkeys."""
+"""Windows support: silence, damaged settings, launch at login, hotkeys, engine shutdown."""
 
 import copy
 import ctypes
@@ -21,6 +21,47 @@ import core.config
 from core.config import DEFAULT_CONFIG
 
 IS_WINDOWS = sys.platform == "win32"
+
+
+class TestEngineShutdown(unittest.TestCase):
+    def test_stop_aborts_a_reconnection(self):
+        import core.device
+        hid = mock.Mock()
+        hid.device.return_value.open.side_effect = OSError("open failed")
+        stop_event = threading.Event()
+        with mock.patch.object(core.device, "hid", hid):
+            device = core.device.NanoleafDevice(stop_event=stop_event)
+            device.connected = True
+            threading.Timer(0.2, stop_event.set).start()
+            started = time.monotonic()
+            device.force_reconnect()
+        self.assertLess(time.monotonic() - started, 2)
+        self.assertFalse(device.connected)
+
+    def test_engine_that_ends_late_is_kept_and_blocks_a_second_one(self):
+        from core import engine_controller
+        engines = []
+
+        def create(*_args, **_kwargs):
+            engine = mock.Mock()
+            engine.isRunning.return_value = True
+            engine.wait.return_value = False
+            engines.append(engine)
+            return engine
+
+        errors = []
+        with mock.patch.object(engine_controller, "UnifiedEngine", create), \
+                mock.patch.object(engine_controller.EngineController, "_connect_signals"):
+            controller = engine_controller.EngineController(copy.deepcopy(DEFAULT_CONFIG))
+            controller.error.connect(lambda *args: errors.append(args))
+            controller.start_engine()
+            controller.start_engine()
+            self.assertEqual((len(engines), len(errors)), (1, 1))
+            self.assertIn(engines[0], controller._unfinished)
+
+            engines[0].isRunning.return_value = False
+            controller.start_engine()
+            self.assertEqual((len(engines), len(errors)), (2, 1))
 
 
 class TestSilence(unittest.TestCase):

@@ -32,6 +32,8 @@ class EngineController(QObject):
         self._engine = None
         self._current_mode = "unified"
         self._audio_device_index = None
+        # Qt aborts the process if a QThread object is deleted while its thread still runs
+        self._unfinished = []
 
     @property
     def is_running(self) -> bool:
@@ -51,6 +53,11 @@ class EngineController(QObject):
     def start_engine(self, mode=None, initial_params=None):
         """mode is only a label for current_mode and engine_started; UnifiedEngine always runs."""
         self.stop_engine_sync()
+        self._unfinished = [engine for engine in self._unfinished if engine.isRunning()]
+        if self._unfinished:
+            # Two engines cannot share the USB device and the capture
+            self.error.emit("이전 작업이 아직 끝나지 않았습니다. 잠시 후 다시 시작하세요.", "warning")
+            return
 
         if mode is not None:
             self._current_mode = mode
@@ -78,6 +85,7 @@ class EngineController(QObject):
                 self._engine.wait(wait_ms)
 
     def stop_engine_sync(self):
+        """Blocks for at most 3 seconds; an engine that needs longer ends in the background."""
         if self._engine is None:
             return
         old = self._engine
@@ -85,7 +93,8 @@ class EngineController(QObject):
         self._disconnect_signals(old)
         if old.isRunning():
             old.stop_engine()
-            old.wait(3000)
+            if not old.wait(3000):
+                self._unfinished.append(old)
         self.running_changed.emit(False)
 
     def toggle_pause(self):
@@ -136,3 +145,5 @@ class EngineController(QObject):
 
     def cleanup(self):
         self.stop_engine_sync()
+        for engine in self._unfinished:
+            engine.wait(10000)
