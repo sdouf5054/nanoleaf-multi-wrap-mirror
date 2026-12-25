@@ -24,7 +24,6 @@ PyAudioWPatch; sys_platform == "win32"
 hidapi>=0.14
 
 # System
-keyboard>=0.13; sys_platform != "darwin"                # macOS에서는 import만 해도 강제 종료됨
 psutil>=5.9
 
 # Media session (Windows SMTC — album art + playback type)

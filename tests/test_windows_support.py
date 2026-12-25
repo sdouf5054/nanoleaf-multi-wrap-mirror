@@ -1,4 +1,4 @@
-"""Windows support: silence, damaged settings, launch at login."""
+"""Windows support: silence, damaged settings, launch at login, hotkeys."""
 
 import copy
 import ctypes
@@ -116,6 +116,60 @@ class TestStartup(unittest.TestCase):
             self.options.verify_startup_path()
             self.assertEqual(self.options._read_registry(self.run), self.options._startup_command())
         self.assertFalse(self.options._is_startup_registered())
+
+
+@unittest.skipUnless(IS_WINDOWS, "Windows only")
+class TestHotkeys(unittest.TestCase):
+    COMBO = "ctrl+shift+alt+windows+f20"      # unlikely to be typed while the tests run
+
+    def setUp(self):
+        from core import hotkeys_windows
+        self.hk = hotkeys_windows
+
+    def press(self, hotkey_id):
+        """Posts the message that Windows sends, without a real key press."""
+        thread = ctypes.windll.kernel32.GetCurrentThreadId()
+        ctypes.windll.user32.PostThreadMessageW(thread, self.hk._WM_HOTKEY, hotkey_id, 0)
+        _app.processEvents()
+
+    def test_parse(self):
+        self.assertEqual(self.hk.parse_hotkey("ctrl+shift+o"), ([0x4F], 0x6))
+        self.assertEqual(self.hk.parse_hotkey("Alt + Windows + Page Up"), ([0x21], 0x9))
+        self.assertEqual(self.hk.parse_hotkey("f21"), ([0x84], 0))
+        self.assertEqual(self.hk.parse_hotkey("ctrl+1"), ([0x31, 0x61], 0x2))      # also on the keypad
+
+    def test_unusable_keys_are_refused(self):
+        for text in ("a", "shift+a", "f25", "hyper+a", "ctrl+", "ctrl++", "ctrl+가", ""):
+            with self.subTest(text), self.assertRaises(self.hk.HotkeyError):
+                self.hk.parse_hotkey(text)
+
+    def test_every_key_of_the_input_field_is_usable(self):
+        from ui.widgets.hotkey_edit import _NAMED_KEYS
+        for name in (*_NAMED_KEYS.values(), "o", "7", ";"):
+            with self.subTest(name):
+                self.hk.parse_hotkey(f"ctrl+{name}")
+
+    def test_press_calls_only_the_registered_callback(self):
+        first, second = mock.Mock(), mock.Mock()
+        a = self.hk.add_hotkey(self.COMBO, first)
+        b = self.hk.add_hotkey("ctrl+shift+alt+windows+1", second)
+        try:
+            for hotkey_id in b:
+                self.press(hotkey_id)
+            first.assert_not_called()
+            self.assertEqual(second.call_count, 2)
+        finally:
+            self.hk.remove_hotkey(a)
+            self.hk.remove_hotkey(b)
+        self.press(b[0])
+        self.assertEqual(second.call_count, 2)
+
+    def test_duplicate_is_reported_and_can_be_reused_after_removal(self):
+        handle = self.hk.add_hotkey(self.COMBO, mock.Mock())
+        with self.assertRaisesRegex(self.hk.HotkeyError, "이미 사용 중"):
+            self.hk.add_hotkey(self.COMBO, mock.Mock())
+        self.hk.remove_hotkey(handle)
+        self.hk.remove_hotkey(self.hk.add_hotkey(self.COMBO, mock.Mock()))
 
 
 if __name__ == "__main__":

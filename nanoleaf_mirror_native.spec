@@ -43,7 +43,6 @@ a = Analysis(
         'comtypes.stream',
         'pyaudiowpatch',
         'hid',                   # hidapi
-        'keyboard',
         'PIL',
         'PIL.Image',
         'cv2',

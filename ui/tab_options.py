@@ -242,6 +242,8 @@ class OptionsTab(QWidget):
         text = "버튼을 누른 뒤 원하는 키를 입력하세요."
         if IS_MACOS:
             text += " F1~F20은 단독으로, 다른 키는 ⌃ ⌥ ⌘ 중 하나와 함께 쓸 수 있습니다."
+        else:
+            text += " F13~F24는 단독으로, 다른 키는 Ctrl, Alt, Windows 중 하나와 함께 쓸 수 있습니다."
         foot.addWidget(hint(text), 1)
         foot.addSpacing(12)
         foot.addWidget(button("기본값 복원", "link", self._reset_hotkeys))

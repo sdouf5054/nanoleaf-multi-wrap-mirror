@@ -20,23 +20,13 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 from core.config import DEFAULT_CONFIG
-from core.platform import IS_MACOS
+from core.platform import IS_MACOS, IS_WINDOWS
 
-# Importing keyboard on macOS kills the process with a CoreFoundation assertion
-_add_hotkey = _remove_hotkey = None
-try:
-    if IS_MACOS:
-        from core.hotkeys_macos import add_hotkey as _add_hotkey, remove_hotkey as _remove_hotkey
-    else:
-        import keyboard
-
-        def _add_hotkey(text, callback):
-            return keyboard.add_hotkey(text, callback, suppress=False)
-
-        _remove_hotkey = keyboard.remove_hotkey
-except ImportError:
-    pass
-HAS_HOTKEYS = _add_hotkey is not None
+HAS_HOTKEYS = IS_MACOS or IS_WINDOWS
+if IS_MACOS:
+    from core.hotkeys_macos import add_hotkey, remove_hotkey
+elif IS_WINDOWS:
+    from core.hotkeys_windows import add_hotkey, remove_hotkey
 
 
 class SystemTray(QSystemTrayIcon):
@@ -112,17 +102,14 @@ class SystemTray(QSystemTrayIcon):
             if not hotkey:
                 continue
             try:
-                self._hotkey_handles.append(_add_hotkey(hotkey, callback))
+                self._hotkey_handles.append(add_hotkey(hotkey, callback))
             except Exception as e:
                 self.hotkey_errors.append(f"{hotkey}: {e}")
                 print(f"[hotkey] '{hotkey}': {e}")
 
     def _clear_hotkeys(self):
         for handle in self._hotkey_handles:
-            try:
-                _remove_hotkey(handle)
-            except (ValueError, KeyError):
-                pass
+            remove_hotkey(handle)
         self._hotkey_handles.clear()
 
     # ── State ──
