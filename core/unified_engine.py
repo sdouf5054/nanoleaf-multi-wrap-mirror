@@ -205,6 +205,8 @@ class UnifiedEngine(BaseEngine):
         if self._audio_engine is None:
             return None
         if self._audio_monitor_only:
+            if not self._audio_engine.running:
+                return None
             bands = self._audio_engine.get_band_energies()
             return bands["bass"] + bands["mid"] + bands["high"]
         else:
@@ -296,8 +298,7 @@ class UnifiedEngine(BaseEngine):
             )
             self._audio_engine.start()
         except Exception:
-            self._audio_engine = None
-            self._audio_monitor_only = False
+            pass    # device_changed() asks for another attempt
 
     def _init_band_mapping(self, ep):
         n_bands = self._audio_engine.n_bands

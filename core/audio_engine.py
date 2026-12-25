@@ -2,6 +2,7 @@
 
 AudioEngine(device_name, block_size, n_bands, sensitivity, smoothing)
     start() / stop()
+    running: True between a successful start() and stop()
     device_changed(): True when a new AudioEngine should replace this one
     get_band_energies(), get_spectrum(), get_raw_fft()
 list_loopback_devices() -> [(index, name, sample rate, channels)], Windows only
@@ -241,6 +242,10 @@ class AudioEngine:
 
         self._running = False
         self._last_block_time = 0.0
+
+    @property
+    def running(self):
+        return self._running
 
     @property
     def sample_rate(self):

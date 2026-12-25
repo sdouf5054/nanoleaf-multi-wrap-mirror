@@ -87,12 +87,13 @@ class FakeAudio:
     start_error = None
 
     def __init__(self, **_kwargs):
-        self.changed = self.stopped = False
+        self.changed = self.stopped = self.running = False
         self.created.append(self)
 
     def start(self):
         if self.start_error:
             raise self.start_error
+        self.running = True
 
     def stop(self):
         self.stopped = True
@@ -215,6 +216,39 @@ class TestAudioDeviceChange(EngineLoopTest):
             self.run_loop(10, (5, self.change))
         self.assertEqual([severity for _, severity in self.errors], ["warning"])
         self.assertGreater(self.device.frames, 9 * DEFAULT_CONFIG["mirror"]["target_fps"])
+
+
+class TestAudioMonitor(EngineLoopTest):
+    """Sound that only helps to choose between the album art and the screen."""
+
+    def setUp(self):
+        super().setUp()
+        for target, name, value in (
+            (FakeAudio, "created", []),
+            (FakeAudio, "start_error", OSError("in use")),
+            (unified_engine, "MediaFrameProvider", mock.Mock()),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_device_that_could_not_be_opened_is_closed_and_tried_again(self):
+        self.make_engine(media_color_enabled=True)
+        failed = self.engine._audio_engine
+        self.assertIsNone(self.engine._get_audio_energy_total())      # unknown, not silent
+        FakeAudio.start_error = None
+        failed.changed = True
+        self.engine._reopen_audio(self.engine._current_params)
+        self.assertTrue(failed.stopped)
+        self.assertEqual(len(FakeAudio.created), 2)
+        self.assertAlmostEqual(self.engine._get_audio_energy_total(), 0.9)
+
+    def test_failure_after_a_device_change_is_tried_again(self):
+        FakeAudio.start_error = None
+        self.make_engine(media_color_enabled=True)
+        FakeAudio.start_error = OSError("in use")
+        self.engine._reopen_audio(self.engine._current_params)
+        self.assertIs(self.engine._audio_engine, FakeAudio.created[1])
 
 
 class TestVividRegions(EngineLoopTest):
