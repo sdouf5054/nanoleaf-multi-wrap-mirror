@@ -180,6 +180,15 @@ DEFAULT_CONFIG = {
         "default_preset": None,
     },
 }
+if sys.platform != "darwin":
+    # Other apps no longer receive these: Ctrl+Shift+S is often "Save as", VS Code uses Ctrl+Alt with the arrows
+    DEFAULT_CONFIG["options"].update({
+        "hotkey_toggle": "ctrl+alt+o",
+        "hotkey_bright_up": "ctrl+alt+=",
+        "hotkey_bright_down": "ctrl+alt+-",
+        "hotkey_audio_cycle": "ctrl+alt+a",
+        "hotkey_compact_view": "ctrl+alt+s",
+    })
 
 
 def _deep_merge(base, override):

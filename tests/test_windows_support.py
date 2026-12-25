@@ -286,6 +286,14 @@ class TestHotkeys(unittest.TestCase):
             with self.subTest(text), self.assertRaises(self.hk.HotkeyError):
                 self.hk.parse_hotkey(text)
 
+    def test_default_hotkeys_are_usable(self):
+        texts = [text for name, text in DEFAULT_CONFIG["options"].items()
+                 if name.startswith("hotkey_") and isinstance(text, str)]
+        self.assertEqual(len(texts), 5)
+        for text in texts:
+            with self.subTest(text):
+                self.assertEqual(self.hk.parse_hotkey(text)[1], 0x3)      # ctrl and alt
+
     def test_every_key_of_the_input_field_is_usable(self):
         from ui.widgets.hotkey_edit import _NAMED_KEYS
         for name in (*_NAMED_KEYS.values(), "o", "7", ";"):
