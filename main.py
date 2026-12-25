@@ -112,10 +112,15 @@ def main():
         set_dock_icon(False)
 
     _set_icon(app)
-    config = load_config()
+    damaged_configs = []
+    config = load_config(damaged_configs.append)
     load_theme(app, config.get("options", {}).get("theme", "light"))
 
     window = MainWindow(config, start_hidden=start_to_tray)
+    if damaged_configs:
+        window.show_warning(
+            "설정 파일이 손상되어 기본 설정으로 시작했습니다. LED 설정을 다시 확인하세요.\n"
+            f"이전 파일: {damaged_configs[0]}", stays=True)
     app.quitting.connect(window.allow_close)
     if instance is not None:
         instance.show_requested.connect(window._show_window)

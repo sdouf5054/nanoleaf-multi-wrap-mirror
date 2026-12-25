@@ -1,7 +1,7 @@
 """Loading and saving of config.json.
 
 DEFAULT_CONFIG
-load_config() -> dict with missing keys filled from DEFAULT_CONFIG
+load_config(on_damaged) -> dict with missing keys filled from DEFAULT_CONFIG
 save_config(config)
 get_config_dir(): directory of config.json and presets/
 get_log_dir(default): directory for log files
@@ -11,7 +11,8 @@ Location of the directory:
     otherwise            next to the program if config.json is there or it is writable
     read-only program    %APPDATA%/NanoleafMirror (macOS: as for the app)
 
-Side effect: load_config() writes the defaults if config.json does not exist.
+Side effects: load_config() writes the defaults if config.json does not exist, and renames a
+damaged one to config.damaged.json.
 """
 
 import json
@@ -311,11 +312,19 @@ def _config_path():
     return os.path.join(_config_dir(), "config.json")
 
 
-def load_config():
+def load_config(on_damaged=None):
+    """on_damaged(path of the renamed file) is called if config.json cannot be read as JSON."""
     path = _config_path()
     if os.path.exists(path):
-        with open(path, "r", encoding="utf-8") as f:
-            user = json.load(f)
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                user = json.load(f)
+        except ValueError:
+            damaged = os.path.join(_config_dir(), "config.damaged.json")
+            os.replace(path, damaged)
+            if on_damaged is not None:
+                on_damaged(damaged)
+            return load_config()
         merged = copy.deepcopy(DEFAULT_CONFIG)
         # After the merge, the defaults would count as existing new keys
         _migrate_config(user)
@@ -331,8 +340,12 @@ def save_config(config):
     path = _config_path()
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as f:
+        temporary = path + ".tmp"
+        with open(temporary, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=2, ensure_ascii=False)
+            f.flush()
+            os.fsync(f.fileno())      # otherwise a power loss can leave an empty file under the new name
+        os.replace(temporary, path)
     except OSError:
         pass
 

@@ -1,4 +1,4 @@
-"""Windows support: silence."""
+"""Windows support: silence, damaged settings."""
 
 import copy
 import ctypes
@@ -38,6 +38,27 @@ class TestSilence(unittest.TestCase):
             self.now += 0.3
             self.assertEqual(engine.get_band_energies()["bass"], 0)
             self.assertFalse(engine.get_spectrum().any() or engine.get_raw_fft().any())
+
+
+class TestSettingsFile(unittest.TestCase):
+    def test_damaged_file_is_kept_and_reported(self):
+        path = core.config._config_path()
+        for text in ("", '{"device": {', "\0" * 100):
+            with self.subTest(text[:10]):
+                with open(path, "w") as f:
+                    f.write(text)
+                damaged = []
+                self.assertEqual(core.config.load_config(damaged.append), DEFAULT_CONFIG)
+                with open(damaged[0]) as f:
+                    self.assertEqual(f.read(), text)
+
+    def test_interrupted_save_keeps_the_previous_file(self):
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        config["device"]["led_count"] = 42
+        core.config.save_config(config)
+        with mock.patch("core.config.json.dump", side_effect=OSError("disk full")):
+            core.config.save_config(DEFAULT_CONFIG)
+        self.assertEqual(core.config.load_config()["device"]["led_count"], 42)
 
 
 if __name__ == "__main__":

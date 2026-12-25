@@ -1,7 +1,7 @@
 """Main window: sidebar with pages and presets, engine control, tray, mini window, lock and sleep handling.
 
 MainWindow(config, start_hidden)
-    start_engine(), stop_engine(), allow_close()
+    start_engine(), stop_engine(), allow_close(), show_warning(text, stays)
 
 Side effects: registers global hotkeys through the tray icon, saves config when it closes, and quits
 the application after that.
@@ -327,7 +327,7 @@ class MainWindow(QMainWindow):
         self._show_status(text)
         self.tray.update_status(text)
 
-    def _show_warning(self, text, stays=False):
+    def show_warning(self, text, stays=False):
         self.lbl_warning.setText(text)
         self.lbl_warning.show()
         if stays:
@@ -346,7 +346,7 @@ class MainWindow(QMainWindow):
             self.lbl_permission.setToolTip(msg)
             self.lbl_permission.show()
         if severity not in ("critical", "permission"):
-            self._show_warning(msg)
+            self.show_warning(msg)
             self.tray.update_status(f"⚠ {msg}")
         elif self.isVisible() and not self._start_hidden:
             # A dialog would cover the permission prompt that macOS shows at the same time
@@ -357,7 +357,7 @@ class MainWindow(QMainWindow):
                 self.tray.showMessage(
                     "Nanoleaf Mirror — 오류", msg, QSystemTrayIcon.MessageIcon.Warning, 5000)
             if severity == "critical":
-                self._show_warning(msg, stays=True)
+                self.show_warning(msg, stays=True)
             self.tray.update_status(f"⚠ {msg}")
 
     def _on_running_changed(self, running):
