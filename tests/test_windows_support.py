@@ -1,10 +1,11 @@
-"""Capture, engine shutdown, silence, damaged settings, launch at login and hotkeys on Windows.
+"""Capture, engine shutdown, silence, damaged settings, lock and sleep, launch at login and hotkeys on Windows.
 
-Only the last two need Windows; the others use fakes for the DLL, the LED strip and the sound.
+Only the last two need Windows; the others use fakes for the DLL, the LED strip, the sound and the messages.
 """
 
 import copy
 import ctypes
+import ctypes.wintypes
 import os
 import sys
 import threading
@@ -202,6 +203,82 @@ class TestSettingsFile(unittest.TestCase):
         with mock.patch("core.config.json.dump", side_effect=OSError("disk full")):
             core.config.save_config(DEFAULT_CONFIG)
         self.assertEqual(core.config.load_config()["device"]["led_count"], 42)
+
+
+class TestSessionMessages(unittest.TestCase):
+    def setUp(self):
+        from ui import main_window
+        self.mw = main_window
+        self.events = []
+        self.filter = main_window.SessionEventFilter(self.events.append)
+
+    def send(self, message, w_param, l_param=0):
+        """Returns the events that the message causes."""
+        self.events.clear()
+        msg = ctypes.wintypes.MSG(message=message, wParam=w_param, lParam=l_param)
+        self.filter.nativeEventFilter(b"windows_generic_MSG", ctypes.addressof(msg))
+        return list(self.events)
+
+    def lock(self, locked):
+        return self.send(self.mw.WM_WTSSESSION_CHANGE,
+                         self.mw.WTS_SESSION_LOCK if locked else self.mw.WTS_SESSION_UNLOCK)
+
+    def display(self, value, guid=None):
+        setting = self.mw.PowerSetting((ctypes.c_ubyte * 16)(*(guid or self.mw.GUID_SESSION_DISPLAY_STATUS)), 4, value)
+        return self.send(self.mw.WM_POWERBROADCAST, self.mw.PBT_POWERSETTINGCHANGE, ctypes.addressof(setting))
+
+    def power(self, event):
+        return self.send(self.mw.WM_POWERBROADCAST, event)
+
+    def test_display_off_and_on(self):
+        self.assertEqual(self.display(0), ["lock"])
+        self.assertEqual(self.display(1), ["unlock"])
+
+    def test_dimmed_display_counts_as_on(self):
+        self.assertNotIn("lock", self.display(2))
+
+    def test_other_power_settings_are_ignored(self):
+        self.assertEqual(self.display(0, guid=bytes(16)), [])
+
+    def test_display_on_does_not_end_a_lock(self):
+        self.lock(True)
+        self.display(0)
+        self.assertEqual(self.display(1), [])
+        self.assertEqual(self.lock(False), ["unlock"])
+
+    def test_waking_up_with_a_dark_display_keeps_the_leds_off(self):
+        self.display(0)
+        self.assertEqual(self.power(self.mw.PBT_APMSUSPEND), ["lock"])
+        self.assertEqual(self.power(self.mw.PBT_APMRESUMEAUTOMATIC), ["session_resume"])
+        self.assertEqual(self.display(1), ["unlock"])
+
+    def test_unlock_ends_everything(self):
+        self.display(0)
+        self.power(self.mw.PBT_APMSUSPEND)
+        self.assertEqual(self.lock(False), ["unlock"])
+
+
+class TestLockAndSleep(unittest.TestCase):
+    def setUp(self):
+        from ui.main_window import MainWindow
+        self.win = MainWindow(copy.deepcopy(DEFAULT_CONFIG))
+        self.addCleanup(self.win._shutdown)
+        self.engine = mock.Mock()
+        self.engine.isRunning.return_value = True
+        self.win.engine_ctrl._engine = self.engine
+        self.win.start_engine = mock.Mock()
+
+    def test_leds_are_off_before_the_pc_sleeps(self):
+        self.win._on_session_event("lock")
+        self.assertEqual(self.engine.method_calls[-2:], [mock.call.stop_engine(), mock.call.wait(3000)])
+
+    def test_late_resume_message_does_not_reconnect_the_restarted_engine(self):
+        self.win._on_session_event("lock")
+        self.engine.isRunning.return_value = False
+        for event in ("session_resume", "unlock", "session_resume"):
+            self.win._on_session_event(event)
+        self.assertTrue(self.win._unlock_restart_timer.isActive())
+        self.assertFalse(self.win._session_resume_timer.isActive())
 
 
 @unittest.skipUnless(IS_WINDOWS, "Windows only")

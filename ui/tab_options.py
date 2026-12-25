@@ -176,8 +176,7 @@ class OptionsTab(QWidget):
             self.opt.get("auto_start_engine", False))
         self.toggle_auto_engine.toggled.connect(lambda on: self._save_option("auto_start_engine", on))
         self.toggle_lock_stop = self._add_toggle(
-            card, "화면 잠금 시 LED 끄기",
-            ("화면 꺼짐·잠자기 포함, " if IS_MACOS else "") + "해제되면 다시 켜집니다",
+            card, "화면 잠금 시 LED 끄기", "화면 꺼짐·잠자기 포함, 돌아오면 다시 켜집니다",
             self.opt.get("turn_off_on_lock", True))
         self.toggle_lock_stop.toggled.connect(lambda on: self._save_option("turn_off_on_lock", on))
         return card

@@ -10,6 +10,7 @@ the application after that.
 import ctypes
 import ctypes.wintypes
 import os
+import uuid
 
 import psutil
 from PySide6.QtCore import QAbstractNativeEventFilter, Qt, QTimer
@@ -47,15 +48,26 @@ WTS_SESSION_UNLOCK = 0x8
 WM_POWERBROADCAST = 0x0218
 PBT_APMRESUMEAUTOMATIC = 0x0012
 PBT_APMRESUMESUSPEND = 0x0007
+PBT_APMSUSPEND = 0x0004
+PBT_POWERSETTINGCHANGE = 0x8013
+GUID_SESSION_DISPLAY_STATUS = uuid.UUID("2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5").bytes_le
 WM_SHOW_WINDOW = 0x8001      # WM_APP + 1, sent by a second instance
 
 _SIDEBAR_WIDTH = 188
 
 
+class PowerSetting(ctypes.Structure):
+    """POWERBROADCAST_SETTING of a setting with a DWORD value"""
+    _fields_ = [("guid", ctypes.c_ubyte * 16), ("size", ctypes.wintypes.DWORD), ("value", ctypes.wintypes.DWORD)]
+
+
 class SessionEventFilter(QAbstractNativeEventFilter):
+    """Calls callback(event) with the events of core/session_macos.py and "display_change"."""
+
     def __init__(self, callback):
         super().__init__()
         self._callback = callback
+        self._away_reasons = set()      # locked, asleep, display_off; these overlap
 
     def nativeEventFilter(self, eventType, message):
         if eventType == b"windows_generic_MSG":
@@ -63,17 +75,36 @@ class SessionEventFilter(QAbstractNativeEventFilter):
                 msg = ctypes.wintypes.MSG.from_address(int(message))
                 if msg.message == WM_WTSSESSION_CHANGE:
                     if msg.wParam == WTS_SESSION_LOCK:
-                        self._callback("lock")
+                        self._away("locked")
                     elif msg.wParam == WTS_SESSION_UNLOCK:
-                        self._callback("unlock")
+                        self._back("locked", "asleep", "display_off")
                 elif msg.message == WM_DISPLAYCHANGE:
                     self._callback("display_change")
                 elif msg.message == WM_POWERBROADCAST:
                     if msg.wParam in (PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND):
                         self._callback("session_resume")
+                        self._back("asleep")
+                    elif msg.wParam == PBT_APMSUSPEND:
+                        self._away("asleep")
+                    elif msg.wParam == PBT_POWERSETTINGCHANGE:
+                        setting = PowerSetting.from_address(msg.lParam)
+                        if bytes(setting.guid) == GUID_SESSION_DISPLAY_STATUS:
+                            if setting.value == 0:      # 1 is on, 2 is dimmed
+                                self._away("display_off")
+                            else:
+                                self._back("display_off")
             except Exception:
                 pass
         return False, 0
+
+    def _away(self, reason):
+        self._away_reasons.add(reason)
+        self._callback("lock")
+
+    def _back(self, *reasons):
+        self._away_reasons.difference_update(reasons)
+        if not self._away_reasons:
+            self._callback("unlock")
 
 
 class MainWindow(QMainWindow):
@@ -112,6 +143,8 @@ class MainWindow(QMainWindow):
             wtsapi32 = ctypes.windll.wtsapi32      # not on macOS, where an early winId() undoes later resizes
             hwnd = int(self.winId())
             wtsapi32.WTSRegisterSessionNotification(hwnd, 0)
+            ctypes.windll.user32.RegisterPowerSettingNotification(
+                ctypes.wintypes.HWND(hwnd), GUID_SESSION_DISPLAY_STATUS, 0)
             if self._start_hidden:
                 ctypes.windll.user32.ShowWindow(hwnd, 0)
         except Exception:
@@ -375,7 +408,8 @@ class MainWindow(QMainWindow):
             return
 
         if event == "session_resume":
-            if not self._session_resume_timer.isActive():
+            # A pending restart reopens USB and capture anyway
+            if not self._session_resume_timer.isActive() and not self._unlock_restart_timer.isActive():
                 self._session_resume_timer.start()
             return
 
@@ -387,15 +421,15 @@ class MainWindow(QMainWindow):
                 self._was_running_before_lock = True
             elif turn_off_enabled and self.engine_ctrl.is_running:
                 self._was_running_before_lock = True
-                # macOS delays sleep until this handler returns, so the LEDs are off by then
-                self.engine_ctrl.stop_engine(wait_ms=3000 if IS_MACOS else 0)
+                # Sleep is delayed until this handler returns (on Windows for up to 2 s), so the LEDs are off by then
+                self.engine_ctrl.stop_engine(wait_ms=3000)
 
         elif event == "unlock":
             if self._was_running_before_lock:
                 self._was_running_before_lock = False
-                self._session_resume_timer.stop()   # the restart reopens USB and capture anyway
+                self._session_resume_timer.stop()
                 self._unlock_restart_timer.start()
-                self._show_status("잠금 해제됨, 3초 후 재시작")
+                self._show_status("3초 후 다시 켜집니다")
 
     def _on_display_change_settled(self):
         self.engine_ctrl.on_display_changed()
