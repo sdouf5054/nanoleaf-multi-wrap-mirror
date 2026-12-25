@@ -3,6 +3,8 @@
 DEFAULT_CONFIG
 load_config(on_damaged) -> dict with missing keys filled from DEFAULT_CONFIG
 save_config(config)
+is_first_start(): config.json does not exist yet
+import_settings(directory): copies config.json and presets/ of an older version, except for its default hotkeys
 get_config_dir(): directory of config.json and presets/
 get_log_dir(default): directory for log files
 
@@ -18,6 +20,7 @@ damaged one to config.damaged.json.
 import json
 import os
 import copy
+import shutil
 import sys
 
 DEFAULT_CONFIG = {
@@ -180,6 +183,8 @@ DEFAULT_CONFIG = {
         "default_preset": None,
     },
 }
+# Defaults of all systems up to version 1.0.2
+_OLD_HOTKEYS = {key: value for key, value in DEFAULT_CONFIG["options"].items() if key.startswith("hotkey_")}
 if sys.platform != "darwin":
     # Other apps no longer receive these: Ctrl+Shift+S is often "Save as", VS Code uses Ctrl+Alt with the arrows
     DEFAULT_CONFIG["options"].update({
@@ -357,6 +362,26 @@ def save_config(config):
         os.replace(temporary, path)
     except OSError:
         pass
+
+
+def is_first_start():
+    return not os.path.exists(_config_path())
+
+
+def import_settings(directory):
+    """Raises OSError or ValueError if there is no usable config.json."""
+    with open(os.path.join(directory, "config.json"), "r", encoding="utf-8") as f:
+        settings = json.load(f)
+    if not isinstance(settings, dict) or "layout" not in settings:
+        raise ValueError("config.json of another program")
+    options = settings.get("options", {})
+    for key, hotkey in _OLD_HOTKEYS.items():
+        if options.get(key) == hotkey:
+            del options[key]      # load_config() fills in the present default
+    presets = os.path.join(directory, "presets")
+    if os.path.isdir(presets):
+        shutil.copytree(presets, os.path.join(_config_dir(), "presets"), dirs_exist_ok=True)
+    save_config(settings)
 
 
 def get_config_dir():

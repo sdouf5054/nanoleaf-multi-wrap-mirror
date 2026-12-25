@@ -433,6 +433,32 @@ class TestOptionsPage(unittest.TestCase):
 #  LED 설정 화면
 # ══════════════════════════════════════════════════════════════════
 
+class TestMissingLayout(unittest.TestCase):
+    def _open(self, config):
+        from ui.main_window import MainWindow
+        win = MainWindow(config)
+        self.addCleanup(win.close)
+        self.addCleanup(win.tray.hide)
+        self.addCleanup(win.tray.cleanup)
+        return win
+
+    def test_setup_page_and_notice_until_the_layout_is_saved(self):
+        win = self._open(copy.deepcopy(DEFAULT_CONFIG))
+        self.assertIs(win.pages.currentWidget(), win.tab_setup)
+        win.tab_options.engine_settings_changed.emit()
+        self.assertFalse(win.lbl_setup.isHidden())
+        win.tab_setup.diagram.set_values([74, 60, 37, 23, 0])
+        win.tab_setup._save()
+        self.assertTrue(win.lbl_setup.isHidden())
+
+    def test_finished_layout_opens_the_lighting_page(self):
+        config = copy.deepcopy(DEFAULT_CONFIG)
+        config["layout"]["segments"][0]["end"] = config["layout"]["segments"][1]["start"] = 60
+        win = self._open(config)
+        self.assertIs(win.pages.currentWidget(), win.tab_control)
+        self.assertTrue(win.lbl_setup.isHidden())
+
+
 class TestSetupPage(unittest.TestCase):
     def setUp(self):
         from ui.tab_setup import SetupTab

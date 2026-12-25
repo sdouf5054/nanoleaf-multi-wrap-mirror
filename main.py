@@ -48,8 +48,9 @@ qInstallMessageHandler(_qt_message_handler)
 QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
 
 from core import diagnostics
-from core.config import load_config
+from core.config import is_first_start, load_config
 from styles import load_theme
+from ui.first_start import offer_import
 from ui.main_window import MainWindow
 
 
@@ -114,6 +115,10 @@ def main():
         set_dock_icon(False)
 
     _set_icon(app)
+    # The macOS app keeps its settings in one place for all versions
+    if sys.platform == "win32" and not start_to_tray and is_first_start():
+        load_theme(app)
+        offer_import()
     damaged_configs = []
     config = load_config(damaged_configs.append)
     load_theme(app, config.get("options", {}).get("theme", "light"))

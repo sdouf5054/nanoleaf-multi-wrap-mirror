@@ -1,4 +1,4 @@
-"""Capture, engine shutdown, silence, sound devices, damaged settings, lock and sleep, launch at login and hotkeys
+"""Capture, engine shutdown, silence, sound devices, damaged and imported settings, lock and sleep, launch at login and hotkeys
 on Windows.
 
 Only the classes marked "Windows only" need it; the others use fakes for the DLL, the LED strip, the sound and
@@ -8,8 +8,10 @@ the messages.
 import copy
 import ctypes
 import ctypes.wintypes
+import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -324,6 +326,64 @@ class TestSettingsFile(unittest.TestCase):
         with mock.patch("core.config.json.dump", side_effect=OSError("disk full")):
             core.config.save_config(DEFAULT_CONFIG)
         self.assertEqual(core.config.load_config()["device"]["led_count"], 42)
+
+
+class TestImportOfAnOlderVersion(unittest.TestCase):
+    def setUp(self):
+        from core.preset import list_presets
+        self.list_presets = list_presets
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.old = folder.name
+        # Keys of version 1.0.x
+        self._write({"device": {"led_count": 42}, "layout": {"segments": []}, "options": {"auto_start_mirror": True}})
+        os.mkdir(os.path.join(self.old, "presets"))
+        with open(os.path.join(self.old, "presets", "영화.json"), "w") as f:
+            f.write("{}")
+
+    def _write(self, settings):
+        with open(os.path.join(self.old, "config.json"), "w") as f:
+            json.dump(settings, f)
+
+    def _offer(self, answers, folders):
+        """Returns: the number of warnings"""
+        with mock.patch("ui.first_start.msg_question", side_effect=answers), \
+                mock.patch("ui.first_start.msg_warning") as warning, \
+                mock.patch("ui.first_start.QFileDialog.getExistingDirectory", side_effect=folders):
+            from ui.first_start import offer_import
+            offer_import()
+        return warning.call_count
+
+    def test_settings_and_presets_are_copied_and_converted(self):
+        self.assertTrue(core.config.is_first_start())
+        self.assertEqual(self._offer([True], [self.old]), 0)
+        self.assertFalse(core.config.is_first_start())
+        config = core.config.load_config()
+        self.assertEqual((config["device"]["led_count"], config["options"]["auto_start_engine"]), (42, True))
+        self.assertEqual(self.list_presets(), ["영화"])
+        self.assertTrue(os.path.exists(os.path.join(self.old, "config.json")))
+
+    def test_only_unchanged_hotkeys_get_the_new_defaults(self):
+        self._write({"layout": {}, "options": {
+            "hotkey_enabled": False, "hotkey_toggle": "ctrl+shift+o", "hotkey_compact_view": "ctrl+shift+x"}})
+        self._offer([True], [self.old])
+        options = core.config.load_config()["options"]
+        self.assertEqual(options["hotkey_toggle"], DEFAULT_CONFIG["options"]["hotkey_toggle"])
+        self.assertEqual(options["hotkey_compact_view"], "ctrl+shift+x")
+        self.assertFalse(options["hotkey_enabled"])
+
+    def test_question_comes_back_after_a_cancelled_or_wrong_choice(self):
+        wrong = os.path.join(self.old, "presets")
+        self.assertEqual(self._offer([True, True, False], ["", wrong]), 1)
+        self.assertTrue(core.config.is_first_start())
+
+    def test_config_of_another_program_is_refused(self):
+        for settings in ([], {"name": "other"}):
+            with self.subTest(settings):
+                self._write(settings)
+                self.assertEqual(self._offer([True, False], [self.old]), 1)
+                self.assertTrue(core.config.is_first_start())
+                self.assertEqual(self.list_presets(), [])
 
 
 class TestSessionMessages(unittest.TestCase):

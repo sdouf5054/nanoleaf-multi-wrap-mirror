@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 
 from core import diagnostics
 from core.audio_engine import HAS_AUDIO
-from core.config import save_config
+from core.config import DEFAULT_CONFIG, save_config
 from core.device_manager import DeviceManager
 from core.engine_controller import EngineController
 from core.platform import IS_MACOS
@@ -209,6 +209,11 @@ class MainWindow(QMainWindow):
         self.lbl_warning.setWordWrap(True)
         self.lbl_warning.hide()
         content.addWidget(self.lbl_warning)
+        self.lbl_setup = set_role(QLabel(
+            "LED 배치를 아직 설정하지 않아 색이 엉뚱한 위치에 나옵니다. LED 설정에서 이 순서로 설정하세요.\n"
+            "1. LED 스트립의 값 맞추기   2. 자동 스캔으로 코너 기록   3. 배치 확인   4. 저장"), "notice")
+        self.lbl_setup.setWordWrap(True)
+        content.addWidget(self.lbl_setup)
 
         self.pages = QStackedWidget()
         content.addWidget(self.pages, 1)
@@ -230,6 +235,15 @@ class MainWindow(QMainWindow):
         self.lbl_resources = set_role(QLabel(), "hint")
         self.lbl_resources.setContentsMargins(10, 6, 0, 0)
         side.addWidget(self.lbl_resources)
+
+        self._update_setup_notice()
+        if not self.lbl_setup.isHidden():
+            self.show_page(self.tab_setup)
+
+    def _update_setup_notice(self):
+        # The default has about as many LEDs on every side, which fits no real monitor
+        is_default = self.config["layout"]["segments"] == DEFAULT_CONFIG["layout"]["segments"]
+        self.lbl_setup.setVisible(is_default)
 
     def show_page(self, page):
         self.pages.setCurrentWidget(page)
@@ -322,6 +336,7 @@ class MainWindow(QMainWindow):
             self._show_status("중지 (LED 설정 중)")
 
     def _on_settings_saved(self):
+        self._update_setup_notice()
         self.tab_control.monitor_preview.reload()
         self.compact_window.monitor_preview.reload()
         self.tab_control.restart_engine()

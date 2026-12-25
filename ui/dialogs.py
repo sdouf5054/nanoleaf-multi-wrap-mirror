@@ -1,7 +1,7 @@
 """Message boxes without the icon of QMessageBox.
 
 msg_warning(parent, title, text)
-msg_question(parent, title, text) -> bool
+msg_question(parent, title, text, accept_text, reject_text) -> bool
 input_text(parent, title, label) -> (text, accepted)
 """
 
@@ -43,8 +43,8 @@ def msg_warning(parent, title, text):
     _run(parent, title, text, "확인")
 
 
-def msg_question(parent, title, text):
-    return _run(parent, title, text, "예", "아니요")
+def msg_question(parent, title, text, accept_text="예", reject_text="아니요"):
+    return _run(parent, title, text, accept_text, reject_text)
 
 
 def input_text(parent, title, label):
