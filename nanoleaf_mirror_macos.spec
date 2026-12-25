@@ -14,7 +14,7 @@ a = Analysis(
     pathex=[PROJECT_ROOT],
     datas=[
         (os.path.join(PROJECT_ROOT, 'assets'), 'assets'),
-        (os.path.join(PROJECT_ROOT, 'styles'), 'styles'),
+        (os.path.join(PROJECT_ROOT, 'styles', 'theme.qss'), 'styles'),
     ],
     hiddenimports=['PySide6.QtSvg'],      # loads the SVG arrows named in theme.qss
     excludes=['tkinter', 'unittest', 'pytest'],

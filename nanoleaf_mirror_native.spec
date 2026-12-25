@@ -33,8 +33,8 @@ a = Analysis(
     datas=[
         # assets: 아이콘, SVG chevron 등
         (os.path.join(PROJECT_ROOT, 'assets'), 'assets'),
-        # styles: theme.qss, palette.py
-        (os.path.join(PROJECT_ROOT, 'styles'), 'styles'),
+        # styles: theme.qss
+        (os.path.join(PROJECT_ROOT, 'styles', 'theme.qss'), 'styles'),
     ],
     hiddenimports=[
         # ── 필수 ──
