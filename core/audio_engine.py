@@ -14,6 +14,7 @@ import importlib.util
 
 import numpy as np
 import threading
+import time
 
 from core.platform import IS_MACOS
 
@@ -40,6 +41,7 @@ DEFAULT_N_BANDS = 16
 FREQ_MIN = 20                  # Hz
 FREQ_MAX = 16000               # Hz
 ENERGY_SMOOTHING = 0.15        # EMA weight of the previous value
+SILENCE_TIMEOUT = 0.3          # seconds; blocks arrive every 43 ms at 48 kHz
 
 
 def _find_wasapi_loopback(p):
@@ -213,6 +215,7 @@ class AudioEngine:
         self._agc_floor = 0.005
 
         self._running = False
+        self._last_block_time = 0.0
 
     @property
     def sample_rate(self):
@@ -241,13 +244,22 @@ class AudioEngine:
         self._running = False
         self._source.stop()
         with self._lock:
-            self._bass = self._mid = self._high = self._peak = 0.0
-            self._spectrum[:] = 0.0
-            self._raw_fft[:] = 0.0
+            self._clear()
+
+    def _clear(self):
+        self._bass = self._mid = self._high = self._peak = 0.0
+        self._spectrum[:] = 0.0
+        self._raw_fft[:] = 0.0
+
+    def _clear_if_silent(self):
+        # WASAPI loopback delivers no blocks at all while nothing is playing
+        if time.monotonic() - self._last_block_time > SILENCE_TIMEOUT:
+            self._clear()
 
     def get_band_energies(self):
         """Return bass, mid, high and peak, each 0-1."""
         with self._lock:
+            self._clear_if_silent()
             return {
                 "bass": self._bass, "mid": self._mid,
                 "high": self._high, "peak": self._peak,
@@ -256,11 +268,13 @@ class AudioEngine:
     def get_spectrum(self):
         """Return (n_bands,) values 0-1 on a logarithmic frequency scale."""
         with self._lock:
+            self._clear_if_silent()
             return self._spectrum.copy()
 
     def get_raw_fft(self):
         """Return (block_size // 2 + 1,) magnitudes without gain control or smoothing."""
         with self._lock:
+            self._clear_if_silent()
             return self._raw_fft.copy()
 
     def _process_block(self, audio):
@@ -324,6 +338,7 @@ class AudioEngine:
 
             s = self.smoothing
             with self._lock:
+                self._last_block_time = time.monotonic()
                 self._bass = self._bass * s + float(val_3[0]) * (1 - s)
                 self._mid = self._mid * s + float(val_3[1]) * (1 - s)
                 self._high = self._high * s + float(val_3[2]) * (1 - s)
