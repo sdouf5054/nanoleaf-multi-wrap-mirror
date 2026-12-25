@@ -165,6 +165,9 @@ class DisplayMirrorSection(QWidget):
         advanced = QVBoxLayout(self._advanced_box)
         advanced.setContentsMargins(0, 0, 0, 0)
         advanced.setSpacing(8)
+        self.toggle_black_bars = ToggleRow("영화의 검은 띠 무시", "위아래나 양옆에 검은 띠가 있으면 영상 부분의 색만 씁니다")
+        self.toggle_black_bars.switch.toggled.connect(lambda _on: self.params_changed.emit())
+        advanced.addWidget(self.toggle_black_bars)
         self._decay, self._penalty = self._add_reach_sliders(advanced)
         self.toggle_per_side = ToggleRow("변마다 개별 설정")
         self.toggle_per_side.switch.toggled.connect(self._on_per_side_toggled)
@@ -293,6 +296,7 @@ class DisplayMirrorSection(QWidget):
             "smoothing_factor": self.slider_smoothing.value() / 100.0,
             "mirror_n_zones": self.combo_zone_count.currentData(),
             "color_extract_mode": self.choice_extract.currentData(),
+            "ignore_black_bars": self.toggle_black_bars.switch.isChecked(),
             "flowing_interval": self.slider_flow_interval.value(),
             "flowing_speed": 0.02 + self.slider_flow_speed.value() / 100.0 * 0.18,
             **self.effects.engine_params(),
@@ -341,6 +345,7 @@ class DisplayMirrorSection(QWidget):
         m["smoothing_factor"] = self.slider_smoothing.value() / 100.0
         m["zone_count"] = self.combo_zone_count.currentData()
         m["color_extract_mode"] = self.choice_extract.currentData()
+        m["ignore_black_bars"] = self.toggle_black_bars.switch.isChecked()
         layout = self.get_layout_params()
         m["decay_radius"] = layout["decay_radius"]
         m["parallel_penalty"] = layout["parallel_penalty"]
@@ -360,6 +365,8 @@ class DisplayMirrorSection(QWidget):
         self.slider_smoothing.set_silently(m.get("smoothing_factor", 0.5) * 100)
         _select(self.combo_zone_count, m.get("zone_count", N_ZONES_PER_LED))
         self.choice_extract.set_data(m.get("color_extract_mode", "average"))
+        with QSignalBlocker(self.toggle_black_bars.switch):
+            self.toggle_black_bars.switch.setChecked(m.get("ignore_black_bars", True))
 
         decay, penalty = m.get("decay_radius", 0.3), m.get("parallel_penalty", 5.0)
         self._decay.set_silently(decay)

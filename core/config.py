@@ -66,6 +66,7 @@ DEFAULT_CONFIG = {
         "portrait_rotation": "cw",
         "zone_count": -1,
         "color_extract_mode": "average",
+        "ignore_black_bars": True,
         "color_effect": "static",
         "gradient_speed": 80,
         "gradient_hue": 5,

@@ -20,6 +20,7 @@ from typing import Optional
 import numpy as np
 
 from core.base_engine import BaseEngine
+from core.black_bars import BlackBars
 from core.color_correction import ColorCorrection
 from core.audio_engine import AudioEngine as AudioCapture, _build_log_bands
 from core.constants import HW_ERRORS
@@ -113,6 +114,7 @@ class UnifiedEngine(BaseEngine):
 
         self._mirror_cc = None
         self._last_brightness = -1.0
+        self._black_bars = BlackBars()
 
         self._fps = 0.0
         self._last_good_frame_time = 0.0
@@ -166,7 +168,8 @@ class UnifiedEngine(BaseEngine):
             (ep.display_enabled, "화면"), (ep.audio_enabled, "오디오"), (ep.use_media_frame, "미디어")) if enabled]
         lines = [f"엔진: {' + '.join(sources) or '색상'}, 효과 {ep.color_effect}, {self._fps:.0f} fps, LED 연결 {connected}"]
         if capture is not None:
-            lines.append(f"캡처: {capture.name}, {capture.screen_w}×{capture.screen_h}")
+            bars = f"검은 띠 {self._black_bars.bars}" if ep.ignore_black_bars else "검은 띠 무시 꺼짐"
+            lines.append(f"캡처: {capture.name}, {capture.screen_w}×{capture.screen_h}, {bars}")
         if audio is not None:
             state = "출력 장치 없음" if audio.device_name is None else f"{audio.sample_rate} Hz"
             lines.append(f"소리: {state}, 모드 {ep.audio_mode}")
@@ -193,7 +196,10 @@ class UnifiedEngine(BaseEngine):
                     )
                 if source == "media":
                     return media_frame
-        return self._grab_screen()
+        frame = self._grab_screen()
+        if frame is None or not ep.ignore_black_bars:
+            return frame
+        return self._black_bars.crop(frame, time.monotonic())
 
     def _get_audio_energy_total(self):
         if self._audio_engine is None:

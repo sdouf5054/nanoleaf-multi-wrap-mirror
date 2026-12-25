@@ -42,6 +42,8 @@ class FakeStopEvent:
 
 
 class FakeCapture:
+    name = "fake"
+
     def __init__(self, cols, rows, size):
         self.cols, self.rows = cols, rows
         self.screen_w, self.screen_h = size
@@ -80,6 +82,7 @@ class FakeAudio:
     n_bands = 16
     fft_freqs = np.linspace(0, 24000, 1025)
     device_name = "speakers"
+    sample_rate = 48000
     created = []
     start_error = None
 
@@ -170,6 +173,22 @@ class TestLostCapture(EngineLoopTest):
                 self.run_loop(10, (1, self.lose_capture), (5, self.restore_capture))
                 self.assertIn("캡처 복구 중...", self.statuses)
                 self.assertIn("실행 중", self.statuses[-1])
+
+
+class TestBlackBars(EngineLoopTest):
+    def test_film_reaches_the_edge_in_every_mode(self):
+        for name, params in (("LED", {}), ("vivid", {"color_extract_mode": "distinctive"}),
+                             ("zones", {"mirror_n_zones": 4}), ("sound", {"audio_enabled": True})):
+            for ignore in (True, False):
+                with self.subTest(name, ignore=ignore):
+                    self.make_engine(ignore_black_bars=ignore, **params)
+                    film = self.capture.grab()
+                    film[:4] = film[-4:] = 0
+                    self.capture.grab = lambda: film
+                    self.run_loop(5)
+                    used = self.engine._grab_frame(self.engine._current_params)
+                    self.assertEqual(bool(used[0].any()), ignore)
+                    self.assertIn("검은 띠 (4, 4, 0, 0)" if ignore else "검은 띠 무시 꺼짐", self.engine.describe()[1])
 
 
 class TestAudioDeviceChange(EngineLoopTest):

@@ -19,6 +19,7 @@ class EngineParams:
     smoothing_factor: float = 0.5     # 0 = off
     mirror_n_zones: int = -1          # -1 = per LED
     color_extract_mode: str = "average"  # "average" | "distinctive"
+    ignore_black_bars: bool = True    # around films; see black_bars.py
 
     rainbow: bool = True
     base_color: Tuple[int, int, int] = (255, 0, 80)

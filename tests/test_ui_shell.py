@@ -289,6 +289,18 @@ class TestLightingPage(unittest.TestCase):
         self.tab._apply_preset(data)
         self.assertEqual(collect_preset_data(self.tab), data)
 
+    def test_black_bars_switch_reaches_the_engine_and_the_config_but_no_preset(self):
+        section = self.tab.section_mirror
+        changes = mock.Mock()
+        section.params_changed.connect(changes)
+        self.assertTrue(self.tab.build_engine_params().ignore_black_bars)
+        section.toggle_black_bars.switch.click()
+        changes.assert_called_once()
+        self.assertFalse(self.tab.build_engine_params().ignore_black_bars)
+        section.apply_to_config()
+        self.assertFalse(self.config["mirror"]["ignore_black_bars"])
+        self.assertNotIn("ignore_black_bars", section.collect_for_preset())
+
     def test_leaving_flowing_changes_both_sections(self):
         self.tab.set_audio_mode("wave")
         self.assertEqual(self.tab.section_mirror.effects.effect(), "static")
