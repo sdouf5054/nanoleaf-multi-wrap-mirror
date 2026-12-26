@@ -294,6 +294,41 @@ class TestLostCapture(EngineLoopTest):
                 self.assertIn("실행 중", self.statuses[-1])
 
 
+class TestSmoothing(EngineLoopTest):
+    def brightness_after_a_cut(self, **params):
+        """The screen turns from dark to bright. Returns the level of each later frame, 1 = final level."""
+        screen, levels, before = [20], [], []
+
+        def cut():
+            screen[0] = 200
+            before.extend(levels)
+
+        self.make_engine(**params)
+        self.engine._capture.grab = lambda: np.full((32, 64, 3), screen[0], np.uint8)
+        self.device.send_rgb = lambda data: levels.append(np.frombuffer(data, np.uint8).mean())
+        self.run_loop(8, (3, cut))
+        return np.array(levels[len(before):]) / levels[-1]
+
+    def test_every_mode_follows_the_slider(self):
+        for name, params in (
+                ("per LED", {}),
+                ("zones", {"mirror_n_zones": 4}),
+                ("vivid zones", {"mirror_n_zones": 4, "color_extract_mode": "distinctive"}),
+                ("zones with gradient", {"mirror_n_zones": 4, "color_effect": "gradient_cw"}),
+                ("audio", {"audio_enabled": True}),
+                ("audio and zones", {"audio_enabled": True, "mirror_n_zones": 4})):
+            with self.subTest(name):
+                slow = self.brightness_after_a_cut(smoothing_factor=0.9, **params)
+                self.assertLess(slow[5], 0.7)
+                self.assertGreater(slow[60], 0.9)
+                self.assertLess(np.abs(np.diff(slow)).max(), 0.15)
+
+    def test_zero_turns_it_off(self):
+        for params in ({"mirror_n_zones": 4}, {"audio_enabled": True}):
+            with self.subTest(**params):
+                self.assertGreater(self.brightness_after_a_cut(smoothing_factor=0.0, **params)[3], 0.98)
+
+
 class TestBlackBars(EngineLoopTest):
     def test_film_reaches_the_edge_in_every_mode(self):
         for name, params in (("LED", {}), ("vivid", {"color_extract_mode": "distinctive"}),

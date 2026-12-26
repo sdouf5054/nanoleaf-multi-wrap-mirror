@@ -125,6 +125,7 @@ class UnifiedEngine(BaseEngine):
         self._prev_per_led_vivid = None
 
         self._cached_base_colors = None
+        self._prev_base_colors = None      # smoothed _cached_base_colors of the last frame, with screen and sound
         self._cached_rainbow = None
         self._cached_base_color_tuple = None
         self._cached_color_effect = COLOR_EFFECT_STATIC
@@ -388,6 +389,13 @@ class UnifiedEngine(BaseEngine):
         )
         self._prev_per_led_vivid = per_led_colors.copy()
         return per_led_colors
+
+    @staticmethod
+    def _smooth_colors(colors, prev_colors, ep):
+        if prev_colors is None or not ep.smoothing_enabled:
+            return colors
+        s = ep.smoothing_factor
+        return colors * (1.0 - s) + prev_colors * s
 
     def _extract_zone_colors(self, per_led_colors, ep):
         if ep.color_extract_mode != "distinctive":
@@ -699,13 +707,14 @@ class UnifiedEngine(BaseEngine):
 
         if self._zone_map is not None:
             try:
-                grb_data, raw_preview = self._compute_mirror_zone_colors(frame, ep)
+                grb_data, raw_preview, new_prev = self._compute_mirror_zone_colors(
+                    frame, ep, prev_colors
+                )
                 if _gradient_active:
                     raw_preview = self._apply_gradient(raw_preview, ep, time.monotonic())
                     leds_mod = raw_preview.copy()
                     self._mirror_cc.apply(leds_mod)
                     grb_data = leds_to_grb(leds_mod)
-                new_prev = None
             except (ValueError, IndexError, FloatingPointError):
                 return None
 
@@ -821,7 +830,7 @@ class UnifiedEngine(BaseEngine):
             prev_colors=None,  # the crossfade already smooths flowing
         )
 
-    def _compute_mirror_zone_colors(self, frame, ep):
+    def _compute_mirror_zone_colors(self, frame, ep, prev_colors):
         grid_flat = frame.reshape(-1, 3).astype(np.float32)
         per_led_raw = self._weight_matrix @ grid_flat
 
@@ -829,12 +838,11 @@ class UnifiedEngine(BaseEngine):
             per_led_raw = self._boost_distinctive(grid_flat, per_led_raw)
 
         zone_colors = self._extract_zone_colors(per_led_raw, ep)
-        leds = zone_colors[self._zone_map]
-        raw_preview = leds.copy()
-        raw_preview *= ep.master_brightness
-        leds *= ep.master_brightness
+        smoothed = self._smooth_colors(zone_colors[self._zone_map], prev_colors, ep)
+        raw_preview = smoothed * ep.master_brightness
+        leds = raw_preview.copy()
         self._mirror_cc.apply(leds)
-        return leds_to_grb(leds), raw_preview
+        return leds_to_grb(leds), raw_preview, smoothed
 
     def _compute_mirror_per_led_distinctive(self, frame, ep, prev_colors):
         grid_flat = frame.reshape(-1, 3).astype(np.float32)
@@ -842,9 +850,7 @@ class UnifiedEngine(BaseEngine):
 
         per_led_raw = self._boost_distinctive(grid_flat, per_led_raw)
 
-        if prev_colors is not None and ep.smoothing_factor > 0:
-            s = ep.smoothing_factor
-            per_led_raw = per_led_raw * (1.0 - s) + prev_colors * s
+        per_led_raw = self._smooth_colors(per_led_raw, prev_colors, ep)
 
         raw_preview = per_led_raw.copy()
         raw_preview *= ep.master_brightness
@@ -940,16 +946,18 @@ class UnifiedEngine(BaseEngine):
                 ep, self._audio_engine.n_bands, loop_start
             )
 
+        frame_base_colors = self._cached_base_colors
         if (ep.display_enabled
-                and _has_mirror_gradient_effect(
-                    ep.color_effect, ep.gradient_sv_range, ep.gradient_hue_range)
-                and self._cached_base_colors is not None
+                and frame_base_colors is not None
                 and ep.audio_mode != AUDIO_FLOWING):
-            frame_base_colors = self._apply_gradient(
-                self._cached_base_colors.copy(), ep, loop_start
+            frame_base_colors = self._prev_base_colors = self._smooth_colors(
+                frame_base_colors, self._prev_base_colors, ep
             )
-        else:
-            frame_base_colors = self._cached_base_colors
+            if _has_mirror_gradient_effect(
+                    ep.color_effect, ep.gradient_sv_range, ep.gradient_hue_range):
+                frame_base_colors = self._apply_gradient(
+                    frame_base_colors.copy(), ep, loop_start
+                )
 
         raw_rgb = self._render_audio_mode(
             ep, frame_base_colors, bass, mid, high, spec,
