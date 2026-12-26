@@ -89,9 +89,8 @@ self._capture = ScreenCapture(
 
 ### 4c. 동작 방식
 
-NativeScreenCapture.grab()은 이미 64×32 크기의 RGB 프레임을 반환합니다.
-mirror.py의 color 파이프라인에서 cv2.resize가 호출되어도
-64×32 → 64×32 리사이즈라 사실상 no-op이 됩니다.
+NativeScreenCapture.grab()은 이미 64×32 크기의 RGB 프레임을 반환하므로
+color 파이프라인은 크기를 바꾸지 않습니다.
 
 ### 4d. 폴백
 

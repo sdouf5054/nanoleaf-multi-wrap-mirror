@@ -8,7 +8,6 @@ Order: grid average, gamma, green to red bleed, white balance and brightness, sm
 """
 
 import numpy as np
-import cv2
 
 from core.color_correction import ColorCorrection
 
@@ -16,8 +15,6 @@ from core.color_correction import ColorCorrection
 class ColorPipeline:
     def __init__(self, weight_matrix, color_cfg, mirror_cfg):
         self.weight_matrix = weight_matrix
-        self.grid_rows = mirror_cfg["grid_rows"]
-        self.grid_cols = mirror_cfg["grid_cols"]
         self.n_leds = weight_matrix.shape[0]
 
         self.smoothing = mirror_cfg["smoothing_factor"]
@@ -47,13 +44,11 @@ class ColorPipeline:
         self.brightness = brightness
 
     def process(self, frame, prev_colors=None):
-        """frame: (h, w, 3) RGB 0-255. prev_colors: RGB array of the previous call, or None.
+        """frame: (grid_rows, grid_cols, 3) RGB 0-255. prev_colors: RGB array of the previous call, or None.
 
         Return (GRB bytes, (n_leds, 3) float32 RGB 0-255).
         """
-        grid = cv2.resize(frame, (self.grid_cols, self.grid_rows),
-                          interpolation=cv2.INTER_LINEAR)
-        grid_flat = grid.reshape(-1, 3).astype(np.float32)
+        grid_flat = frame.reshape(-1, 3).astype(np.float32)
         rgb = self.weight_matrix @ grid_flat
 
         return self._correct(rgb, prev_colors)

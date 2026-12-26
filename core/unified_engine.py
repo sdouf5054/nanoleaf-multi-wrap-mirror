@@ -56,7 +56,6 @@ from core.flowing import FlowPalette, render_flowing
 from core.media_session import MediaFrameProvider, HAS_MEDIA_SESSION
 from core.media_detect import MediaSourceDetector
 
-import cv2
 
 # seconds
 _STALE_THRESHOLD = 3.0
@@ -738,12 +737,7 @@ class UnifiedEngine(BaseEngine):
 
             else:
                 try:
-                    grid = cv2.resize(
-                        frame,
-                        (pipeline.grid_cols, pipeline.grid_rows),
-                        interpolation=cv2.INTER_LINEAR,
-                    )
-                    grid_flat = grid.reshape(-1, 3).astype(np.float32)
+                    grid_flat = frame.reshape(-1, 3).astype(np.float32)
                     raw_rgb = pipeline.weight_matrix @ grid_flat
                 except (ValueError, IndexError):
                     return None

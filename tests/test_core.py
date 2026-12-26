@@ -323,14 +323,13 @@ class TestColorPipeline(unittest.TestCase):
             "green_red_bleed": 0.0,
         }
         self.mirror_cfg = {
-            "grid_cols": 8, "grid_rows": 4,
             "smoothing_factor": 0.0, "brightness": 1.0,
         }
 
     def test_process_returns_grb_and_rgb(self):
         from core.color import ColorPipeline
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
-        frame = np.full((480, 640, 3), 128, dtype=np.uint8)
+        frame = np.full((4, 8, 3), 128, dtype=np.uint8)
         grb_bytes, rgb = pipeline.process(frame)
         self.assertIsInstance(grb_bytes, bytes)
         self.assertEqual(len(grb_bytes), 8 * 3)
@@ -339,7 +338,7 @@ class TestColorPipeline(unittest.TestCase):
     def test_process_white_frame(self):
         from core.color import ColorPipeline
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
-        frame = np.full((480, 640, 3), 255, dtype=np.uint8)
+        frame = np.full((4, 8, 3), 255, dtype=np.uint8)
         grb_bytes, rgb = pipeline.process(frame)
         # 할당된 LED는 (255, 255, 255)에 가까워야 함
         # 일부 LED는 세그먼트에 미할당될 수 있으므로 평균으로 확인
@@ -349,7 +348,7 @@ class TestColorPipeline(unittest.TestCase):
     def test_process_black_frame(self):
         from core.color import ColorPipeline
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
-        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        frame = np.zeros((4, 8, 3), dtype=np.uint8)
         grb_bytes, rgb = pipeline.process(frame)
         for i in range(8):
             for ch in range(3):
@@ -363,7 +362,7 @@ class TestColorPipeline(unittest.TestCase):
 
     def test_brightness_recovers_from_zero(self):
         from core.color import ColorPipeline
-        frame = np.full((480, 640, 3), 200, dtype=np.uint8)
+        frame = np.full((4, 8, 3), 200, dtype=np.uint8)
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
         pipeline.update_brightness(0.0)
         self.assertEqual(pipeline.process(frame)[1].max(), 0)
@@ -378,8 +377,8 @@ class TestColorPipeline(unittest.TestCase):
         cfg["smoothing_factor"] = 0.5
         pipeline = ColorPipeline(self.wm, self.color_cfg, cfg)
 
-        frame_white = np.full((480, 640, 3), 255, dtype=np.uint8)
-        frame_black = np.zeros((480, 640, 3), dtype=np.uint8)
+        frame_white = np.full((4, 8, 3), 255, dtype=np.uint8)
+        frame_black = np.zeros((4, 8, 3), dtype=np.uint8)
 
         _, prev = pipeline.process(frame_white)
         _, result = pipeline.process(frame_black, prev)
@@ -390,7 +389,7 @@ class TestColorPipeline(unittest.TestCase):
         from core.color import ColorPipeline
         pipeline = ColorPipeline(self.wm, self.color_cfg, self.mirror_cfg)
         # 빨간 프레임 → GRB에서 G=0, R=255, B=0
-        frame = np.zeros((480, 640, 3), dtype=np.uint8)
+        frame = np.zeros((4, 8, 3), dtype=np.uint8)
         frame[:, :, 0] = 255  # R channel
         grb_bytes, rgb = pipeline.process(frame)
         # 첫 LED의 GRB: [G, R, B]
@@ -621,9 +620,10 @@ class TestPipelineIntegration(unittest.TestCase):
         pipeline = ColorPipeline(wm, config["color"], config["mirror"])
 
         # 테스트 프레임: 왼쪽 빨강, 오른쪽 파랑
-        frame = np.zeros((screen_h, screen_w, 3), dtype=np.uint8)
-        frame[:, :screen_w // 2, 0] = 255  # 왼쪽 빨강
-        frame[:, screen_w // 2:, 2] = 255  # 오른쪽 파랑
+        grid_cols, grid_rows = config["mirror"]["grid_cols"], config["mirror"]["grid_rows"]
+        frame = np.zeros((grid_rows, grid_cols, 3), dtype=np.uint8)
+        frame[:, :grid_cols // 2, 0] = 255  # 왼쪽 빨강
+        frame[:, grid_cols // 2:, 2] = 255  # 오른쪽 파랑
 
         grb_bytes, rgb = pipeline.process(frame)
 

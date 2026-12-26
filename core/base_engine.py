@@ -290,8 +290,6 @@ class BaseEngine(QThread):
         color_cfg = self.config["color"]
         ep = self._current_params
         mirror_cfg_copy = {
-            "grid_cols": self._active_grid_cols,
-            "grid_rows": self._active_grid_rows,
             "brightness": ep.master_brightness,
             "smoothing_factor": ep.smoothing_factor,
         }

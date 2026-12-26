@@ -6,9 +6,9 @@ MssCapture(grid_cols, grid_rows): the primary monitor; raises if it cannot be op
     screen_w, screen_h
 """
 
-import cv2
 import mss
 import numpy as np
+from PIL import Image
 
 
 class MssCapture:
@@ -22,9 +22,9 @@ class MssCapture:
 
     def grab_rgb(self):
         shot = self._sct.grab(self._monitor)
-        bgra = np.frombuffer(shot.raw, dtype=np.uint8).reshape(shot.height, shot.width, 4)
-        grid = cv2.resize(bgra, self._grid_size, interpolation=cv2.INTER_LINEAR)
-        return grid[:, :, [2, 1, 0]]
+        bgrx = Image.frombuffer("RGBX", shot.size, shot.raw, "raw", "RGBX", 0, 1)
+        grid = bgrx.resize(self._grid_size, Image.Resampling.BOX)      # average of each cell, like fast_capture.dll
+        return np.asarray(grid)[:, :, [2, 1, 0]]
 
     def close(self):
         try:

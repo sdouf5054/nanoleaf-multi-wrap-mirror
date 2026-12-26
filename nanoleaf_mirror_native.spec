@@ -31,8 +31,9 @@ a = Analysis(
         (os.path.join(PROJECT_ROOT, 'fast_capture.dll'), '.'),
     ],
     datas=[
-        # assets: 아이콘, SVG chevron 등
-        (os.path.join(PROJECT_ROOT, 'assets'), 'assets'),
+        # assets: 아이콘, SVG chevron
+        (os.path.join(PROJECT_ROOT, 'assets', 'icon.ico'), 'assets'),
+        (os.path.join(PROJECT_ROOT, 'assets', '*.svg'), 'assets'),
         # styles: theme.qss
         (os.path.join(PROJECT_ROOT, 'styles', 'theme.qss'), 'styles'),
     ],
@@ -42,7 +43,6 @@ a = Analysis(
         'hid',                   # hidapi
         'PIL',
         'PIL.Image',
-        'cv2',
         'numpy',
         'psutil',
         'mss',
@@ -68,12 +68,22 @@ a = Analysis(
         'tkinter',
         'unittest',
         'pytest',
+        'cv2',                   # only for core/capture_macos.py
+        'PySide6.QtNetwork',     # only for core/single_instance.py, which Windows does not use
     ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
+
+# Qt parts that PyInstaller adds although the app only uses widgets and SVG
+UNUSED_QT = (
+    'opengl32sw', 'qt6opengl', 'qt6quick', 'qt6qml', 'qt6pdf', 'qt6network', 'qt6virtualkeyboard',
+    'qpdf', 'qtvirtualkeyboardplugin', 'qtuiotouchplugin', 'qdirect2d',
+)
+a.binaries = [f for f in a.binaries if not os.path.basename(f[0]).lower().startswith(UNUSED_QT)]
+a.datas = [f for f in a.datas if 'translations' not in f[0]]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

@@ -130,6 +130,25 @@ class TestScreenCapture(unittest.TestCase):
         self.assertEqual(self.desktop.dll_opened, 1)
 
 
+@unittest.skipUnless(IS_WINDOWS, "Windows only")
+class TestGdiCapture(unittest.TestCase):
+    def test_cells_are_the_average_of_the_primary_monitor(self):
+        from mss.screenshot import ScreenShot
+        from core import capture
+        primary = {"left": 0, "top": 0, "width": 640, "height": 320}
+        bgra = np.zeros((320, 640, 4), np.uint8)
+        bgra[:, :320] = 10, 20, 200, 0
+        bgra[::2, 320:] = 100, 0, 0, 0
+        screen = mock.Mock(monitors=[{}, {**primary, "left": -640}, primary])
+        screen.grab.side_effect = lambda monitor: ScreenShot(bytearray(bgra.tobytes()), monitor)
+        with mock.patch.object(capture.mss, "mss", return_value=screen):
+            frame = capture.MssCapture(64, 32).grab_rgb()
+        screen.grab.assert_called_once_with(primary)
+        self.assertEqual((frame.shape, frame.dtype), ((32, 64, 3), np.uint8))
+        self.assertTrue((frame[:, :32] == (200, 20, 10)).all())
+        self.assertTrue((frame[:, 32:] == (0, 0, 50)).all())
+
+
 class TestEngineShutdown(unittest.TestCase):
     def test_stop_aborts_a_reconnection(self):
         import core.device

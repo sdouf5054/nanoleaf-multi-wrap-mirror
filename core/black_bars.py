@@ -7,8 +7,8 @@ BlackBars()
 find_bars(frame) -> the same tuple for one frame, or None if it does not show clearly where the picture ends
 """
 
-import cv2
 import numpy as np
+from PIL import Image
 
 _NO_BARS = (0, 0, 0, 0)
 # Compared on Tears of Steel, Elephants Dream and Big Buck Bunny, with and without bars and subtitles
@@ -67,4 +67,5 @@ class BlackBars:
             return frame
         top, bottom, left, right = self.bars
         rows, cols = frame.shape[:2]
-        return cv2.resize(frame[top:rows - bottom, left:cols - right], (cols, rows), interpolation=cv2.INTER_LINEAR)
+        picture = Image.fromarray(frame[top:rows - bottom, left:cols - right])
+        return np.asarray(picture.resize((cols, rows), Image.Resampling.BILINEAR))
