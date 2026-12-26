@@ -1,6 +1,6 @@
 """Display queries for the engine and UI on every system.
 
-get_monitor_count(), get_primary_resolution()
+get_monitor_count(), get_primary_resolution(), get_primary_monitor_ids()
 resolve_target_monitor(), get_monitor_resolution(), count_target_monitors(), list_monitor_choices()
 
 Windows captures the primary monitor and ignores monitor_id; macOS needs it to select one.
@@ -56,6 +56,17 @@ def get_primary_resolution():
         return (0, 0)
 
 
+def get_primary_monitor_ids():
+    """Return a set, empty on failure and outside Windows. Ids: see display_windows.py."""
+    if not IS_WINDOWS:
+        return set()
+    try:
+        from core.display_windows import primary_monitor_ids
+        return primary_monitor_ids()
+    except Exception:
+        return set()
+
+
 def resolve_target_monitor(configured=AUTO_MONITOR, current=None):
     """Return the monitor_id to capture; outside macOS this is current. Rules: display_macos.choose_target."""
     if not IS_MACOS:
@@ -80,7 +91,7 @@ def get_monitor_resolution(monitor_id=None):
 
 
 def count_target_monitors(monitor_id=None):
-    """A falling value means that the captured monitor was disconnected.
+    """A falling value means that the captured monitor was disconnected, on Windows perhaps another one.
 
     Windows counts all monitors. macOS counts only the captured one, because closing the lid
     of a MacBook lowers the total while the monitor with the LEDs is still there.

@@ -419,8 +419,8 @@ class UnifiedEngine(BaseEngine):
         ep = self._current_params
         frame_interval = 1.0 / self.config["mirror"].get("target_fps", 60)
         frame_count = 0
-        fps_start = time.monotonic()
-        fps_display = fps_start
+        fps_frames = 0
+        fps_time = 0.0      # seconds spent on fps_frames, without pauses and waiting
         stop_wait = self._stop_event.wait
 
         prev_zone_weights = ep.zone_weights
@@ -457,6 +457,9 @@ class UnifiedEngine(BaseEngine):
 
             if ep.display_enabled:
                 if self._monitor_disconnected:
+                    if not self._led_turned_off:
+                        self._handle_monitor_loss()
+                        self._led_turned_off = True
                     if stop_wait(timeout=0.5):
                         break
                     continue
@@ -502,17 +505,18 @@ class UnifiedEngine(BaseEngine):
                 break
 
             frame_count += 1
-            now = time.monotonic()
-            if now - fps_display >= 1.0:
-                fps = frame_count / (now - fps_start) if (now - fps_start) > 0 else 0
-                self._fps = fps
-                self.fps_updated.emit(fps)
-                fps_display = now
 
             elapsed = time.perf_counter() - frame_start
             sleep_time = frame_interval - elapsed
             if sleep_time > 0:
                 time.sleep(sleep_time)      # Event.wait() can end 16 ms late on Windows
+
+            fps_frames += 1
+            fps_time += time.perf_counter() - frame_start
+            if fps_time >= 1.0:
+                self._fps = fps_frames / fps_time
+                self.fps_updated.emit(self._fps)
+                fps_frames, fps_time = 0, 0.0
 
     def _handle_runtime_param_changes(self, ep, prev_n_zones, prev_zone_weights,
                                        prev_colors):

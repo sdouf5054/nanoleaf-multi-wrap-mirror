@@ -430,7 +430,6 @@ class TestMonitorLossRecovery(unittest.TestCase):
         self.resolution = (0, 0)
         self.engine._handle_display_change()
         self.assertTrue(self.engine._monitor_disconnected)
-        self.engine._device.turn_off.assert_called_once()
 
         # 워처가 모니터를 다시 찾으면 재초기화를 예약
         self.resolution = (2560, 1440)
@@ -443,6 +442,7 @@ class TestMonitorLossRecovery(unittest.TestCase):
         self.resolution = (0, 0)
         self.engine._monitor_watcher_tick()
         self.assertTrue(self.engine._monitor_disconnected)
+        self.engine._handle_monitor_loss()
         self.engine._device.turn_off.assert_called_once()
 
     def test_start_waits_for_late_monitor(self):

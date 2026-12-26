@@ -1,5 +1,5 @@
-"""Capture, engine shutdown, silence, sound devices, damaged and imported settings, lock and sleep, launch at login and hotkeys
-on Windows.
+"""Capture, primary monitor, engine shutdown, silence, sound devices, damaged and imported settings, lock and sleep,
+launch at login and hotkeys on Windows.
 
 Only the classes marked "Windows only" need it; the others use fakes for the DLL, the LED strip, the sound and
 the messages.
@@ -281,6 +281,16 @@ class TestAudioDevices(unittest.TestCase):
         with self.assertRaises(OSError):
             source.start()
         self.assertGreaterEqual(self.changes(source, 20), self.module.DEVICE_RETRY_INTERVAL - 0.1)
+
+
+@unittest.skipUnless(IS_WINDOWS, "Windows only")
+class TestPrimaryMonitor(unittest.TestCase):
+    def test_id_names_the_monitor_and_not_the_output(self):
+        from core.platform import get_primary_monitor_ids
+        ids = get_primary_monitor_ids()
+        self.assertTrue(ids)
+        for monitor_id in ids:
+            self.assertTrue(monitor_id.startswith("\\\\?\\DISPLAY#"), monitor_id)
 
 
 @unittest.skipUnless(IS_WINDOWS, "Windows only")

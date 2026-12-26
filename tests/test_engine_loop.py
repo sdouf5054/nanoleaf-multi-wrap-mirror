@@ -173,6 +173,99 @@ class TestFrameRate(EngineLoopTest):
         self.run_loop(10)
         self.assertAlmostEqual(self.device.frames, 10 * DEFAULT_CONFIG["mirror"]["target_fps"], delta=2)
 
+    def test_shown_rate_is_the_present_one(self):
+        def slow_down():
+            self.device.send_rgb = lambda _data: self.engine._stop_event.sleep(0.1)
+
+        shown = []
+        self.make_engine()
+        self.engine.fps_updated.connect(lambda fps: shown.append((self.clock.now - 1000, fps)))
+        self.run_loop(100, (10, self.engine.pause), (70, self.engine.resume), (90, slow_down))
+        after_pause = [fps for t, fps in shown if 70 < t < 90]
+        self.assertGreater(len(after_pause), 15)
+        for fps in after_pause:
+            self.assertAlmostEqual(fps, DEFAULT_CONFIG["mirror"]["target_fps"], delta=1)
+        self.assertAlmostEqual(shown[-1][1], 10, delta=1)
+
+
+class TestUnpluggedMonitor(EngineLoopTest):
+    """As on Windows, which counts all monitors and captures the primary one."""
+
+    def setUp(self):
+        super().setUp()
+        self.monitors = ["main", "second"]      # the first one is the primary
+        for target, name, value in (
+            (base_engine, "count_target_monitors", lambda *_a: len(self.monitors)),
+            (base_engine, "get_primary_monitor_ids", lambda: set(self.monitors[:1])),
+            (UnifiedEngine, "_start_monitor_watcher", base_engine.BaseEngine._start_monitor_watcher),
+            (UnifiedEngine, "_monitor_watcher_loop", lambda _self: None),
+        ):
+            patcher = mock.patch.object(target, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def change_monitors(self, *monitors):
+        """Returns an action for run_loop(). The watcher notices the change at once."""
+        def change():
+            self.monitors = list(monitors)
+            self.engine._monitor_watcher_tick()
+            self.seen.append((self.device.frames, self.device.turn_offs))
+        return change
+
+    def run_with_changes(self, duration, *changes, **params):
+        self.seen = []      # (frames, turn_offs) right after each change
+        self.device.frames = self.device.turn_offs = 0
+        self.monitors = ["main", "second"]
+        self.make_engine(**params)
+        self.run_loop(duration, *((t, self.change_monitors(*monitors)) for t, monitors in changes))
+        self.seen.append((self.device.frames, self.device.turn_offs))
+
+    def test_leds_go_on_without_the_second_monitor(self):
+        for audio in (False, True):
+            with self.subTest(audio_enabled=audio):
+                self.run_with_changes(20, (10, ["main"]), audio_enabled=audio)
+                (before, _), (after, turn_offs) = self.seen
+                self.assertEqual(turn_offs, 0)
+                self.assertAlmostEqual(after - before, 10 * DEFAULT_CONFIG["mirror"]["target_fps"], delta=4)
+
+    def test_leds_are_off_until_the_main_monitor_is_back(self):
+        for audio in (False, True):
+            for others in ([], ["second"]):
+                with self.subTest(audio_enabled=audio, back_together_with=others):
+                    self.run_with_changes(
+                        30, (5, ["main"]), (8, ["main", "second"]), (10, ["second"]),
+                        (20, ["main", *others]), audio_enabled=audio)
+                    unplugged, back, end = self.seen[2:]
+                    self.assertEqual(back[1], 1)
+                    self.assertLessEqual(back[0] - unplugged[0], 1)
+                    self.assertEqual(end[1], 1)
+                    self.assertGreater(end[0] - back[0], 9 * DEFAULT_CONFIG["mirror"]["target_fps"])
+
+    def test_leds_are_off_while_the_resolution_cannot_be_read(self):
+        def lose_resolution():
+            self.size = (0, 0)
+            self.engine.on_display_changed()
+            self.seen.append(self.device.frames)
+
+        for audio in (False, True):
+            with self.subTest(audio_enabled=audio):
+                self.size, self.seen, self.device.turn_offs = (2560, 1440), [], 0
+                self.make_engine(audio_enabled=audio)
+                self.run_loop(20, (10, lose_resolution))
+                self.assertEqual(self.device.turn_offs, 1)
+                self.assertLessEqual(self.device.frames - self.seen[0], 1)
+
+    def test_watcher_leaves_the_device_and_the_capture_to_the_loop(self):
+        self.make_engine()
+        stopped = []
+        self.capture.stop = lambda: stopped.append(self.clock.now)
+        self.engine._start_monitor_watcher()
+        self.monitors = ["second"]
+        self.engine._monitor_watcher_tick()
+        self.assertEqual((self.device.turn_offs, stopped), (0, []))
+        self.run_loop(5)
+        self.assertEqual((self.device.turn_offs, len(stopped), self.device.frames), (1, 1, 0))
+
 
 class TestLostCapture(EngineLoopTest):
     def test_mirroring_retries_every_three_seconds_and_turns_leds_off_once(self):

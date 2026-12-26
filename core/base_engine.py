@@ -28,7 +28,7 @@ from core.engine_params import EngineParams, LayoutParams
 from core.engine_utils import N_ZONES_PER_LED
 from core.platform import (
     AUTO_MONITOR, IS_MACOS,
-    count_target_monitors, get_monitor_resolution, resolve_target_monitor,
+    count_target_monitors, get_monitor_resolution, get_primary_monitor_ids, resolve_target_monitor,
 )
 from core.capture_log import clog, enable_capture_log
 
@@ -91,6 +91,7 @@ class BaseEngine(QThread):
         self._target_monitor = None
 
         self._expected_monitors = 0
+        self._primary_monitors = set()      # at the start of the watcher; empty on macOS
         self._expected_resolution = (0, 0)
         self._monitor_disconnected = False
         self._monitor_watcher_stop = threading.Event()
@@ -298,6 +299,7 @@ class BaseEngine(QThread):
     def _start_monitor_watcher(self):
         self._expected_resolution = get_monitor_resolution(self._target_monitor)
         self._expected_monitors = count_target_monitors(self._target_monitor)
+        self._primary_monitors = get_primary_monitor_ids()
         t = threading.Thread(target=self._monitor_watcher_loop, daemon=True)
         t.start()
 
@@ -306,6 +308,7 @@ class BaseEngine(QThread):
             self._monitor_watcher_tick()
 
     def _monitor_watcher_tick(self):
+        """Only sets flags: the device and the capture belong to the thread of the loop."""
         if self._stop_event.is_set():
             return
         target = resolve_target_monitor(self._configured_monitor, self._target_monitor)
@@ -326,23 +329,26 @@ class BaseEngine(QThread):
                 self._display_change_flag.set()
             self._expected_resolution = current_res
         current_monitors = count_target_monitors(self._target_monitor)
-        if (not self._monitor_disconnected
-                and current_monitors < self._expected_monitors):
+        # On Windows the count also falls when a monitor without LEDs is unplugged or a laptop is closed
+        is_connected = (current_monitors >= self._expected_monitors
+                        or not self._primary_monitors.isdisjoint(get_primary_monitor_ids()))
+        if not self._monitor_disconnected and not is_connected:
             self._monitor_disconnected = True
             self.status_changed.emit("외부 모니터 분리 감지 — LED 대기 중...")
-            try:
-                self._device.turn_off()
-            except HW_ERRORS:
-                pass
-            if self._capture:
-                try:
-                    self._capture.stop()
-                except Exception:
-                    pass
-        elif (self._monitor_disconnected
-              and current_monitors >= self._expected_monitors):
+        elif self._monitor_disconnected and is_connected:
             self._monitor_disconnected = False
             self._display_change_flag.set()
+
+    def _handle_monitor_loss(self):
+        try:
+            self._device.turn_off()
+        except HW_ERRORS:
+            pass
+        if self._capture is not None:
+            try:
+                self._capture.stop()
+            except Exception:
+                pass
 
     def _handle_display_change(self):
         self._display_change_flag.clear()
@@ -358,11 +364,6 @@ class BaseEngine(QThread):
         if new_res[0] <= 0 or new_res[1] <= 0:
             # The loop cannot run without a capture; the watcher reinitialises once the monitor is back
             self._monitor_disconnected = True
-            try:
-                if self._device is not None:
-                    self._device.turn_off()
-            except HW_ERRORS:
-                pass
             self.status_changed.emit("모니터를 찾을 수 없음 — LED 대기 중...")
             return
         new_w, new_h = new_res
