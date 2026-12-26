@@ -1,14 +1,15 @@
 /*
- * fast_capture.cpp - DXGI Desktop Duplication + CPU subsample DLL
+ * fast_capture.cpp - DXGI Desktop Duplication, averaged to a small grid
  *
- * [Change] Support for portrait mode (rotated displays)
- * - g_rotation: stores DXGI_OUTPUT_DESC.Rotation
- * - g_texW, g_texH: actual size of the staging texture (physical panel orientation)
- * - capture_grab: converts subsampling coordinates to texture coordinates based on rotation
- * - capture_get_rotation: allows external query of current rotation state
+ * capture_init(monitor_index, out_width, out_height) -> 0, or a negative error code
+ * capture_grab(out_buf, buf_size) -> 1 new frame (BGRA, out_height rows), 0 no change, negative if the capture is lost
+ * capture_get_width(), capture_get_height(), capture_get_rotation(), capture_reset(), capture_cleanup()
  *
- * Build:
- *   cl /LD /O2 /EHsc fast_capture.cpp /link d3d11.lib dxgi.lib /OUT:fast_capture.dll
+ * The GPU halves the frame with mipmaps until it is at least twice the grid; only that small
+ * picture is read back, and each cell is the average of its pixels. The texture has the
+ * orientation of the panel, so the mapping to cells depends on the rotation of the display.
+ *
+ * Build: build.bat
  */
 
 #define WIN32_LEAN_AND_MEAN
@@ -16,13 +17,16 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <string.h>
+#include <vector>
 
 /* ---- globals -------------------------------------------------- */
 
 static ID3D11Device*           g_device      = NULL;
 static ID3D11DeviceContext*    g_context     = NULL;
 static IDXGIOutputDuplication* g_duplication = NULL;
-static ID3D11Texture2D*        g_staging     = NULL;
+static ID3D11Texture2D*        g_mips        = NULL;     /* frame and its halved copies */
+static ID3D11ShaderResourceView* g_mipsView  = NULL;
+static ID3D11Texture2D*        g_staging     = NULL;     /* smallest level of g_mips */
 
 static int  g_outW        = 64;
 static int  g_outH        = 32;
@@ -30,8 +34,11 @@ static int  g_screenW     = 0;     /* logical desktop size (DesktopCoordinates) 
 static int  g_screenH     = 0;
 static int  g_texW        = 0;     /* actual texture size (physical panel orientation) */
 static int  g_texH        = 0;
-static int  g_stagingW    = 0;
-static int  g_stagingH    = 0;
+static int  g_level       = 0;     /* index of the smallest level */
+static int  g_smallW      = 0;     /* its size */
+static int  g_smallH      = 0;
+static std::vector<int> g_cellX;   /* cell of the pixel (x, y) of that level: g_cellX[x] + g_cellY[y] */
+static std::vector<int> g_cellY;
 static int  g_monitorIdx  = 0;
 static int  g_rotation    = 0;     /* DXGI_MODE_ROTATION value (0=Identity) */
 static BOOL g_initialized = FALSE;
@@ -39,36 +46,112 @@ static BOOL g_initialized = FALSE;
 #define SAFE_RELEASE(p) do { if (p) { (p)->Release(); (p) = NULL; } } while(0)
 #define EXPORT extern "C" __declspec(dllexport)
 
-/* ---- internal: create staging texture ------------------------- */
+/* ---- internal: textures and cells for the current screen ------- */
 
-static HRESULT ensure_staging(void)
+static void release_textures(void)
 {
-    /* Create staging based on actual texture size (g_texW x g_texH) */
-    if (g_staging && g_stagingW == g_texW && g_stagingH == g_texH)
-        return S_OK;
-
+    SAFE_RELEASE(g_mipsView);
+    SAFE_RELEASE(g_mips);
     SAFE_RELEASE(g_staging);
+}
+
+static void map_pixels_to_cells(void)
+{
+    BOOL turned = g_rotation == 2 || g_rotation == 4;   /* the x axis of the texture is the y axis of the desktop */
+    BOOL flipX  = g_rotation == 3 || g_rotation == 4;
+    BOOL flipY  = g_rotation == 2 || g_rotation == 3;
+
+    g_cellX.resize(g_smallW);
+    for (int x = 0; x < g_smallW; x++) {
+        int along = flipX ? g_smallW - 1 - x : x;
+        g_cellX[x] = turned ? along * g_outH / g_smallW * g_outW : along * g_outW / g_smallW;
+    }
+    g_cellY.resize(g_smallH);
+    for (int y = 0; y < g_smallH; y++) {
+        int along = flipY ? g_smallH - 1 - y : y;
+        g_cellY[y] = turned ? along * g_outW / g_smallH : along * g_outH / g_smallH * g_outW;
+    }
+}
+
+static HRESULT ensure_textures(void)
+{
+    if (g_staging) return S_OK;
+
+    BOOL turned = g_rotation == 2 || g_rotation == 4;
+    int minW = 2 * (turned ? g_outH : g_outW);
+    int minH = 2 * (turned ? g_outW : g_outH);
+    g_level = 0;
+    while ((g_texW >> (g_level + 1)) >= minW && (g_texH >> (g_level + 1)) >= minH)
+        g_level++;
+    g_smallW = g_texW >> g_level;
+    g_smallH = g_texH >> g_level;
+    map_pixels_to_cells();
 
     D3D11_TEXTURE2D_DESC desc;
     memset(&desc, 0, sizeof(desc));
-    desc.Width              = (UINT)g_texW;
-    desc.Height             = (UINT)g_texH;
-    desc.MipLevels          = 1;
-    desc.ArraySize          = 1;
-    desc.Format             = DXGI_FORMAT_B8G8R8A8_UNORM;
-    desc.SampleDesc.Count   = 1;
-    desc.SampleDesc.Quality = 0;
-    desc.Usage              = D3D11_USAGE_STAGING;
-    desc.CPUAccessFlags     = D3D11_CPU_ACCESS_READ;
-    desc.BindFlags          = 0;
-    desc.MiscFlags          = 0;
+    desc.Width            = (UINT)g_texW;
+    desc.Height           = (UINT)g_texH;
+    desc.MipLevels        = (UINT)g_level + 1;
+    desc.ArraySize        = 1;
+    desc.Format           = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage            = D3D11_USAGE_DEFAULT;
+    desc.BindFlags        = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags        = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+    HRESULT hr = g_device->CreateTexture2D(&desc, NULL, &g_mips);
+    if (SUCCEEDED(hr))
+        hr = g_device->CreateShaderResourceView(g_mips, NULL, &g_mipsView);
 
-    HRESULT hr = g_device->CreateTexture2D(&desc, NULL, &g_staging);
-    if (SUCCEEDED(hr)) {
-        g_stagingW = g_texW;
-        g_stagingH = g_texH;
-    }
+    desc.Width          = (UINT)g_smallW;
+    desc.Height         = (UINT)g_smallH;
+    desc.MipLevels      = 1;
+    desc.Usage          = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.BindFlags      = 0;
+    desc.MiscFlags      = 0;
+    if (SUCCEEDED(hr))
+        hr = g_device->CreateTexture2D(&desc, NULL, &g_staging);
+    if (FAILED(hr))
+        release_textures();
     return hr;
+}
+
+/* ---- internal: average a frame -------------------------------- */
+
+static void copy_small(ID3D11Texture2D* tex)
+{
+    g_context->CopySubresourceRegion(g_mips, 0, 0, 0, 0, tex, 0, NULL);
+    g_context->GenerateMips(g_mipsView);
+    g_context->CopySubresourceRegion(g_staging, 0, 0, 0, 0, g_mips, (UINT)g_level, NULL);
+}
+
+static HRESULT read_cells(unsigned char* out_buf)
+{
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    HRESULT hr = g_context->Map(g_staging, 0, D3D11_MAP_READ, 0, &mapped);
+    if (FAILED(hr)) return hr;
+
+    static std::vector<unsigned> sums;   /* B, G, R and number of pixels per cell */
+    sums.assign((size_t)g_outW * g_outH * 4, 0);
+    for (int y = 0; y < g_smallH; y++) {
+        const unsigned char* sp = (const unsigned char*)mapped.pData + (size_t)y * mapped.RowPitch;
+        for (int x = 0; x < g_smallW; x++, sp += 4) {
+            unsigned* sum = &sums[(size_t)(g_cellX[x] + g_cellY[y]) * 4];
+            sum[0] += sp[0];
+            sum[1] += sp[1];
+            sum[2] += sp[2];
+            sum[3]++;
+        }
+    }
+    g_context->Unmap(g_staging, 0);
+
+    for (size_t i = 0; i < sums.size(); i += 4) {
+        unsigned n = sums[i + 3] ? sums[i + 3] : 1;   /* a grid finer than the screen has empty cells */
+        for (int c = 0; c < 3; c++)
+            out_buf[i + c] = (unsigned char)((sums[i + c] + n / 2) / n);
+        out_buf[i + 3] = 255;
+    }
+    return S_OK;
 }
 
 /* ---- internal: acquire duplication ---------------------------- */
@@ -163,8 +246,7 @@ EXPORT int capture_init(int monitor_index, int out_width, int out_height)
     hr = acquire_duplication();
     if (FAILED(hr)) return -6;
 
-    /* Staging texture */
-    hr = ensure_staging();
+    hr = ensure_textures();
     if (FAILED(hr)) return -8;
 
     g_initialized = TRUE;
@@ -197,78 +279,15 @@ EXPORT int capture_grab(unsigned char* out_buf, int buf_size)
         return -2;
     }
 
-    ensure_staging();
-    g_context->CopyResource(g_staging, tex);
+    hr = ensure_textures();
+    if (SUCCEEDED(hr))
+        copy_small(tex);
 
     SAFE_RELEASE(tex);
     g_duplication->ReleaseFrame();
 
-    /* Map staging -> subsample into out_buf */
-    D3D11_MAPPED_SUBRESOURCE mapped;
-    hr = g_context->Map(g_staging, 0, D3D11_MAP_READ, 0, &mapped);
-    if (FAILED(hr)) return -3;
-
-    unsigned char* src = (unsigned char*)mapped.pData;
-    int pitch = (int)mapped.RowPitch;
-
-    int outW = g_outW;
-    int outH = g_outH;
-    int scrW = g_screenW;   /* logical width (e.g. 1440 in portrait mode) */
-    int scrH = g_screenH;   /* logical height (e.g. 2560 in portrait mode) */
-    int texW = g_texW;      /* actual texture width */
-    int texH = g_texH;
-    int rot  = g_rotation;
-
-    for (int r = 0; r < outH; r++) {
-        int ly = (int)(((double)r + 0.5) / outH * scrH);
-        if (ly >= scrH) ly = scrH - 1;
-
-        unsigned char* drow = out_buf + r * outW * 4;
-
-        for (int c = 0; c < outW; c++) {
-            int lx = (int)(((double)c + 0.5) / outW * scrW);
-            if (lx >= scrW) lx = scrW - 1;
-
-            int tx, ty;
-
-            switch (rot) {
-            case 2:  /* DXGI_MODE_ROTATION_ROTATE90 */
-                tx = ly;
-                ty = texH - 1 - lx;
-                break;
-
-            case 4:  /* DXGI_MODE_ROTATION_ROTATE270 */
-                tx = texW - 1 - ly;
-                ty = lx;
-                break;
-
-            case 3:  /* DXGI_MODE_ROTATION_ROTATE180 */
-                tx = texW - 1 - lx;
-                ty = texH - 1 - ly;
-                break;
-
-            default: /* IDENTITY / UNSPECIFIED */
-                tx = lx;
-                ty = ly;
-                break;
-            }
-
-            /* Clamp to valid range */
-            if (tx < 0) tx = 0;
-            if (tx >= texW) tx = texW - 1;
-            if (ty < 0) ty = 0;
-            if (ty >= texH) ty = texH - 1;
-
-            unsigned char* sp = src + (size_t)ty * pitch + tx * 4;
-            unsigned char* dp = drow + c * 4;
-            dp[0] = sp[0];
-            dp[1] = sp[1];
-            dp[2] = sp[2];
-            dp[3] = sp[3];
-        }
-    }
-
-    g_context->Unmap(g_staging, 0);
+    if (FAILED(hr) || FAILED(read_cells(out_buf)))
+        return -3;
     return 1;  /* new frame */
 }
 
@@ -280,20 +299,16 @@ EXPORT int  capture_get_rotation(void) { return g_rotation; }  /* added */
 
 EXPORT void capture_reset(void)
 {
-    SAFE_RELEASE(g_staging);
-    g_stagingW = 0;
-    g_stagingH = 0;
+    release_textures();
     acquire_duplication();
 }
 
 EXPORT void capture_cleanup(void)
 {
-    SAFE_RELEASE(g_staging);
+    release_textures();
     SAFE_RELEASE(g_duplication);
     SAFE_RELEASE(g_context);
     SAFE_RELEASE(g_device);
-    g_stagingW = 0;
-    g_stagingH = 0;
     g_texW     = 0;
     g_texH     = 0;
     g_rotation = 0;

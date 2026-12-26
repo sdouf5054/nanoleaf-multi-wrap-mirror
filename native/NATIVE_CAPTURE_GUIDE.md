@@ -27,7 +27,7 @@ native_capture/
 - 해당 폴더로 이동 후 수동 빌드:
 ```
 cd C:\경로\native_capture
-cl /LD /O2 /EHsc fast_capture.cpp /link d3d11.lib dxgi.lib /OUT:fast_capture.dll
+cl /LD /O2 /EHsc /MT fast_capture.cpp /link d3d11.lib dxgi.lib /OUT:fast_capture.dll
 ```
 
 ## Step 3: 테스트
@@ -103,14 +103,13 @@ PyInstaller로 exe 빌드 시에도 fast_capture.dll을
 
 | 구간 | dxcam | 네이티브 |
 |------|-------|---------|
-| GPU→CPU 복사 | 14MB (풀 프레임) | 14MB (동일*) |
+| GPU→CPU 복사 | 14MB (풀 프레임) | 약 58KB (160×90*) |
 | Python 전달 | 14MB numpy | 8KB numpy |
 | cv2.resize | 매 프레임 | 불필요 |
 | numpy astype | 매 프레임 | 불필요 |
 
-*GPU→CPU DMA 복사 자체는 동일하지만,
-Python 인터프리터가 14MB 배열을 생성·관리·GC하는
-오버헤드가 제거됩니다.
+*2560×1440 기준입니다. GPU가 밉맵으로 화면을 절반씩 줄이고 가장 작은 그림만 CPU로 가져옵니다.
+각 칸의 색은 그 칸에 들어가는 픽셀의 평균입니다.
 
 ## 제한사항
 
