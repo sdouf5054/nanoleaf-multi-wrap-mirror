@@ -438,6 +438,7 @@ class UnifiedEngine(BaseEngine):
         self._emit_status_message(ep)
 
         while not self._stop_event.is_set():
+            frame_start = time.perf_counter()      # monotonic() moves in steps of 16 ms on Windows
             loop_start = time.monotonic()
             dt = loop_start - prev_loop_time
             prev_loop_time = loop_start
@@ -509,11 +510,10 @@ class UnifiedEngine(BaseEngine):
                 self.fps_updated.emit(fps)
                 fps_display = now
 
-            elapsed = time.monotonic() - loop_start
+            elapsed = time.perf_counter() - frame_start
             sleep_time = frame_interval - elapsed
             if sleep_time > 0:
-                if stop_wait(timeout=sleep_time):
-                    break
+                time.sleep(sleep_time)      # Event.wait() can end 16 ms late on Windows
 
     def _handle_runtime_param_changes(self, ep, prev_n_zones, prev_zone_weights,
                                        prev_colors):

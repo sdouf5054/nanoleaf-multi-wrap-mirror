@@ -1,6 +1,7 @@
 """Runs the UnifiedEngine loop on a fake clock with a fake capture, LED device and audio input."""
 
 import copy
+import math
 import types
 import unittest
 from unittest import mock
@@ -16,11 +17,16 @@ from core.vivid_extract import build_led_region_masks
 
 
 class FakeClock:
+    tick = 0.0      # seconds; step of monotonic() and Event.wait(), 1/64 on Windows
+
     def __init__(self):
         self.now = 1000.0
 
-    def monotonic(self):
+    def perf_counter(self):
         return self.now
+
+    def monotonic(self):
+        return math.floor(self.now / self.tick) * self.tick if self.tick else self.now
 
 
 class FakeStopEvent:
@@ -35,10 +41,14 @@ class FakeStopEvent:
         return self._clock.now >= self._end
 
     def wait(self, timeout=None):
-        self._clock.now += timeout
+        end, tick = self._clock.now + timeout, self._clock.tick
+        self.sleep((math.ceil(end / tick) * tick if tick else end) - self._clock.now)
+        return self.is_set()
+
+    def sleep(self, seconds):
+        self._clock.now += seconds
         while self._actions and self._actions[0][0] <= self._clock.now:
             self._actions.pop(0)[1]()
-        return self.is_set()
 
 
 class FakeCapture:
@@ -119,7 +129,9 @@ class EngineLoopTest(unittest.TestCase):
             (base_engine, "count_target_monitors", lambda *_a: 1),
             (base_engine, "resolve_target_monitor", lambda *_a: "monitor"),
             (unified_engine, "AudioCapture", FakeAudio),
-            (unified_engine, "time", types.SimpleNamespace(monotonic=self.clock.monotonic)),
+            (unified_engine, "time", types.SimpleNamespace(
+                monotonic=self.clock.monotonic, perf_counter=self.clock.perf_counter,
+                sleep=lambda seconds: self.engine._stop_event.sleep(seconds))),
             (UnifiedEngine, "_start_monitor_watcher", lambda _self: None),
             (UnifiedEngine, "_create_capture",
              lambda _self, cols, rows: FakeCapture(cols, rows, self.size)),
@@ -147,6 +159,19 @@ class EngineLoopTest(unittest.TestCase):
 
     def restore_capture(self):
         self.capture.dead = False
+
+
+class TestFrameRate(EngineLoopTest):
+    def test_target_is_reached_with_the_coarse_timer_of_windows(self):
+        def answer_slowly(_data):
+            self.device.frames += 1
+            self.clock.now += 0.020
+
+        self.device.send_rgb = answer_slowly
+        self.clock.tick = 1 / 64
+        self.make_engine()
+        self.run_loop(10)
+        self.assertAlmostEqual(self.device.frames, 10 * DEFAULT_CONFIG["mirror"]["target_fps"], delta=2)
 
 
 class TestLostCapture(EngineLoopTest):
