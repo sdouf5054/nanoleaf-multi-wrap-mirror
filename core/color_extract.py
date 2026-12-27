@@ -21,11 +21,15 @@ _MIN_SHARE = 0.01       # of the pixels, 20 cells of a 64x32 frame
 _SHARE_EXPONENT = 0.35  # 1 would rank by area alone; a face with 5 % of the area then loses to shades of red
 _CHROMA_WEIGHT = 3.0    # the chroma of vivid colours is 0.2-0.3
 
-# Accent of album art, such as a small symbol; compared on 191 covers as frames of 64x32
-_ACCENT_MIN_CELLS = 3
-_ACCENT_MIN_CHROMA = 0.10       # of the most vivid cell
+# Accents of album art: hues that the palette lacks, such as a small symbol or the pink of several
+# scattered things; compared on 191 covers as frames of 64x32
+_ACCENT_MAX = 2
+_ACCENT_MIN_CELLS = 3           # of one connected patch; single cells are noise
+_ACCENT_MIN_CHROMA = 0.10       # of the most vivid cell of that patch
 _ACCENT_EDGE_CHROMA = 0.06      # of the other cells, which are partly mixed with the surroundings
 _ACCENT_HUE_DISTANCE = np.radians(60)
+_ACCENT_HUE_RANGE = np.radians(30)      # to both sides; shades within it count as one hue
+_ACCENT_CHROMA_EXPONENT = 1.5   # with 1 the shade was duller than what one notices, e.g. a grey-blue for a sky
 _NEUTRAL_CHROMA = 0.04          # the hue of greyer palette colours is not noticeable
 
 # https://bottosson.github.io/posts/oklab/
@@ -44,8 +48,8 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
     Args:
         pixels: (n, 3)
         prev_colors: (n_colors, 3) result of the previous call, or None; only decides the order
-        artwork_shape: (rows, cols) if the pixels are album art, whose tiny patches of a hue of their
-            own count as well; None for the screen, where such patches come and go
+        artwork_shape: (rows, cols) if the pixels are album art, where up to two hues count as well
+            that are small or scattered; None for the screen, where such patches come and go
 
     Returns:
         colors: (n_colors, 3) float32, largest area first or in the order of prev_colors;
@@ -66,15 +70,22 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
     if len(valid) == 0:
         return np.zeros((n_colors, 3), dtype=np.float32), np.zeros(n_colors, dtype=np.float32)
 
-    groups = _group_similar(valid)
-    colors, ratios = _pick_colors(*groups, n_colors)
+    ranking = _rank_colors(*_group_similar(valid), n_colors)
+    colors, ratios = _first_colors(*ranking, n_colors)
 
-    accent = _find_accent(pixels, artwork_shape, colors, black_threshold) if artwork_shape else None
-    if accent is not None:
-        color, n_cells = accent
-        share = n_cells / len(valid)
-        colors, ratios = _pick_colors(*groups, n_colors - 1)
-        colors, ratios = np.vstack([colors, color]), np.append(ratios * (1.0 - share), share)
+    accents = []
+    while artwork_shape and len(accents) < _ACCENT_MAX:
+        accent = _find_accent(pixels, artwork_shape, colors, black_threshold)
+        if accent is None:
+            break
+        accents.append(accent)
+        # Without the colour that the next accent replaces, whose hue could otherwise get lost to a weaker one
+        colors = np.vstack([_first_colors(*ranking, n_colors - len(accents) - 1)[0], *(color for color, _ in accents)])
+    if accents:
+        accent_shares = np.array([n_cells for _, n_cells in accents]) / len(valid)
+        colors, ratios = _first_colors(*ranking, n_colors - len(accents))
+        colors = np.vstack([colors, *(color for color, _ in accents)])
+        ratios = np.append(ratios * (1.0 - accent_shares.sum()), accent_shares)
 
     if prev_colors is not None and prev_colors.shape == (n_colors, 3):
         # Keeps the order of the previous palette, so colours do not swap places
@@ -100,11 +111,14 @@ def _group_similar(pixels):
     return sums / counts[:, None], counts / len(pixels)
 
 
-def _pick_colors(rgb, shares, n_colors):
-    """Return (colors, ratios), n_colors each. rgb: (n, 3), shares: (n,) with the sum 1."""
+def _rank_colors(rgb, shares, n_colors):
+    """Return (rgb, shares, distances, picks); picks: up to n_colors indices, the most important first.
+
+    rgb: (n, 3), shares: (n,) with the sum 1
+    """
     lab = _to_oklab(rgb)
     distances = np.linalg.norm(lab[:, None] - lab[None], axis=2)
-    same_shade = distances < _SAME_SHADE
+    same_shade = (distances < _SAME_SHADE).astype(np.float64)   # bool is several times slower with @
     vividness = 1.0 + _CHROMA_WEIGHT * np.hypot(lab[:, 1], lab[:, 2])
 
     picks = [int((same_shade @ shares).argmax())]
@@ -117,11 +131,16 @@ def _pick_colors(rgb, shares, n_colors):
         if score[best] <= 0:
             break
         picks.append(best)
+    return rgb, shares, distances, picks
 
+
+def _first_colors(rgb, shares, distances, picks, n_colors):
+    """Return (colors, ratios), n_colors each, from the first picks of _rank_colors()."""
+    picks = picks[:n_colors]
     nearest = distances[:, picks].argmin(axis=1)
     ratios = np.bincount(nearest, shares, minlength=len(picks))
     colors = np.array([
-        np.average(rgb, axis=0, weights=shares * same_shade[pick] * (nearest == i))
+        np.average(rgb, axis=0, weights=shares * (distances[pick] < _SAME_SHADE) * (nearest == i))
         for i, pick in enumerate(picks)
     ])
 
@@ -132,23 +151,43 @@ def _pick_colors(rgb, shares, n_colors):
 
 
 def _find_accent(pixels, shape, colors, black_threshold):
-    """Return (color, n_cells) of the largest vivid patch whose hue is not in colors, or None."""
+    """Return (color, n_cells) of the most vivid hue that is not in colors, or None.
+
+    The cells of a hue may be scattered, but some of them have to form a patch.
+    """
     lab = _to_oklab(pixels)
     chroma, hue = np.hypot(lab[:, 1], lab[:, 2]), np.arctan2(lab[:, 2], lab[:, 1])
     candidate = (chroma >= _ACCENT_EDGE_CHROMA) & (pixels.max(axis=1) > black_threshold)
     for _, a, b in _to_oklab(colors):
         if np.hypot(a, b) >= _NEUTRAL_CHROMA:
-            turn = np.abs((hue - np.arctan2(b, a) + np.pi) % (2 * np.pi) - np.pi)
-            candidate &= turn >= _ACCENT_HUE_DISTANCE
+            candidate &= _hue_distance(hue, np.arctan2(b, a)) >= _ACCENT_HUE_DISTANCE
 
-    patches = [patch for patch in _connected_patches(candidate.reshape(shape))
-               if len(patch) >= _ACCENT_MIN_CELLS and chroma[patch].max() >= _ACCENT_MIN_CHROMA]
-    if not patches:
-        return None
-    patch = max(patches, key=len)
-    peak = patch[chroma[patch].argmax()]
-    same_shade = np.linalg.norm(lab[patch] - lab[peak], axis=1) < _SAME_SHADE
-    return pixels[patch][same_shade].mean(axis=0), len(patch)
+    centers = np.radians(np.arange(0, 360, 10))
+    families = candidate & (_hue_distance(hue, centers[:, None]) <= _ACCENT_HUE_RANGE)
+    glow = families @ (chroma * lab[:, 0])      # dark cells hardly light the LEDs
+    for i in np.argsort(-glow, kind="stable"):
+        if glow[i] <= 0:
+            break
+        family = families[i]
+        if any(len(patch) >= _ACCENT_MIN_CELLS and chroma[patch].max() >= _ACCENT_MIN_CHROMA
+               for patch in _connected_patches(family.reshape(shape))):
+            return _vivid_shade(pixels[family]), int(family.sum())
+    return None
+
+
+def _hue_distance(a, b):
+    """Angles in radians. Return 0 to pi."""
+    return np.abs((a - b + np.pi) % (2 * np.pi) - np.pi)
+
+
+def _vivid_shade(pixels):
+    """Return the (3,) colour that stands out most among pixels of one hue; a single odd cell does not."""
+    rgb, shares = _group_similar(pixels)
+    lab = _to_oklab(rgb)
+    same_shade = np.linalg.norm(lab[:, None] - lab[None], axis=2) < _SAME_SHADE
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    best = ((same_shade @ shares) ** _SHARE_EXPONENT * chroma ** _ACCENT_CHROMA_EXPONENT * lab[:, 0]).argmax()
+    return np.average(rgb, axis=0, weights=shares * same_shade[best])
 
 
 def _connected_patches(mask):

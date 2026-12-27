@@ -240,6 +240,45 @@ def test_scattered_cells_of_album_art_are_ignored():
     assert _nearest(colors, _CYAN) > 100
 
 
+def _asphalt_cover(*things):
+    """A frame of 64x32 in greys with navy bars at both sides. things: (row, col, height, width, color)"""
+    frame = np.full((32, 64, 3), (100, 90, 86), np.float32)
+    frame[::3, ::2] = (127, 110, 109)
+    frame[:, :14] = frame[:, 50:] = (48, 58, 76)
+    for row, col, height, width, color in things:
+        frame[row:row + height, col:col + width] = color
+    return frame.reshape(-1, 3)
+
+
+def test_scattered_shades_of_one_hue_count_together():
+    pinks = [(2, 15, 3, 4, (236, 150, 178)), (26, 42, 2, 4, (250, 130, 215)), (18, 20, 2, 4, (225, 130, 165))]
+    blue = (14, 30, 4, 5, (135, 185, 248))      # larger than each of the pink things
+    colors, ratios = extract_dominant_colors(_asphalt_cover(*pinks, blue), n_colors=5, artwork_shape=(32, 64))
+    assert colors.shape == (5, 3)
+    assert abs(ratios.sum() - 1.0) < 0.001
+    assert _nearest(colors, blue[-1]) < 10
+    assert min(_nearest(colors, pink[-1]) for pink in pinks) < 25, colors.astype(int).tolist()
+
+
+def test_one_odd_cell_does_not_decide_the_shade():
+    pink, dark_red = (236, 150, 178), (173, 40, 70)
+    cover = _asphalt_cover((2, 15, 4, 4, pink), (4, 17, 1, 1, dark_red))
+    colors, _ = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, pink) < 10
+    assert _nearest(colors, dark_red) > 60
+
+
+def test_strong_hue_is_not_lost_to_a_weaker_accent():
+    pink, blue, yellow = (236, 150, 178), (135, 185, 248), (235, 190, 60)
+    cover = _asphalt_cover((2, 15, 7, 8, pink), (14, 30, 4, 5, blue), (24, 40, 2, 3, yellow),
+                           (20, 16, 6, 14, (209, 209, 225)))
+    main, _ = extract_dominant_colors(cover, n_colors=5)
+    assert _nearest(main, pink) < 10 and _nearest(main, blue) > 40      # pink is no accent here
+    colors, _ = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, pink) < 10, colors.astype(int).tolist()
+    assert _nearest(colors, blue) < 10, colors.astype(int).tolist()
+
+
 def test_album_art_without_a_new_hue_keeps_its_palette():
     pixels = _picture(_CAT_PICTURE)[:2048]
     screen, _ = extract_dominant_colors(pixels, n_colors=5)
@@ -327,6 +366,9 @@ if __name__ == "__main__":
     test_small_symbol_of_album_art_is_kept()
     test_small_symbol_on_the_screen_is_ignored()
     test_scattered_cells_of_album_art_are_ignored()
+    test_scattered_shades_of_one_hue_count_together()
+    test_one_odd_cell_does_not_decide_the_shade()
+    test_strong_hue_is_not_lost_to_a_weaker_accent()
     test_album_art_without_a_new_hue_keeps_its_palette()
     test_match_to_previous()
     test_frame_simulation()
