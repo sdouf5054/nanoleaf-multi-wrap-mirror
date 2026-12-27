@@ -21,3 +21,5 @@ config.json
 config.backup.json
 tree_nopycache.txt
 presets/
+tests/music/
+tests/video/
