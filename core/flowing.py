@@ -1,4 +1,7 @@
-"""Flowing effect: dominant screen colours rotate clockwise around the monitor.
+"""Flowing effect: shafts of light in the dominant screen colours drift, merge and part around the monitor.
+
+Like sunlight through a curtain: every colour has two shafts, and one grows while the other fades.
+They move in both directions, and a new one starts where it is darkest.
 
 FlowPalette(n_colors)
     update_from_screen(pixels, artwork_shape)   extract a new palette and start the crossfade
@@ -27,6 +30,15 @@ FLOW_BASS_BRIGHT_RANGE = 0.6   # added at bass = 1
 FLOW_MID_DRIFT_BOOST = 0.5     # relative drift increase at mid = 1
 FLOW_BASS_SPEED_BOOST = 0.02   # perimeters per second at bass = 1
 
+# Shafts; simulated with three covers at the default speed, a colour was hidden for 6 s at most, in one case of ten for 10 s
+SHAFT_SPEED = (0.15, 0.6)      # relative to base_speed, in either direction
+SHAFT_LIFE = (0.77, 1.43)      # perimeters at base_speed, 7-13 s at the default setting of 0.11 per second
+SHAFT_WIDTH = (0.8, 1.6)       # relative to the width of the colour; wider is brighter but hides colours for longer
+SHAFT_CONTRAST = 3             # 1 would mix the colours of merging shafts evenly, which looks muddy
+SHAFT_MERGED_LEVEL = 1.15      # limit of the light where shafts merge, 1 is the middle of a single shaft
+
+_GRID = np.arange(100) / 100    # positions to look for the darkest place
+
 # Shown until the first screen frame arrives
 _DEFAULT_INIT_COLORS = np.array([
     [255, 200, 150],  # warm white
@@ -45,20 +57,18 @@ def _smooth_step(t):
 class FlowBlob:
     __slots__ = (
         "color_current", "color_target", "color_start",
-        "phase", "speed", "width", "brightness",
+        "width", "brightness",
         "hsv_drift_rate", "hsv_drift_phase",
     )
 
-    def __init__(self, color, phase, speed, width, brightness, drift_rate):
+    def __init__(self, color, width, brightness, drift_rate, drift_phase):
         self.color_current = np.array(color, dtype=np.float32)
         self.color_target = np.array(color, dtype=np.float32)
         self.color_start = np.array(color, dtype=np.float32)
-        self.phase = phase
-        self.speed = speed
         self.width = width
         self.brightness = brightness
         self.hsv_drift_rate = drift_rate
-        self.hsv_drift_phase = 0.0
+        self.hsv_drift_phase = drift_phase
 
 
 class FlowPalette:
@@ -70,17 +80,40 @@ class FlowPalette:
         self._prev_colors = None
 
         self._init_default_blobs()
+        self._init_shafts()
 
     def _init_default_blobs(self):
         self.blobs = []
         for i in range(self.n_colors):
             color = _DEFAULT_INIT_COLORS[i % len(_DEFAULT_INIT_COLORS)]
-            phase = i / self.n_colors
-            speed = FLOW_BASE_SPEED + np.random.uniform(-0.02, 0.02)
             width = FLOW_WIDTH_MIN + (FLOW_WIDTH_MAX - FLOW_WIDTH_MIN) * 0.5
             brightness = (FLOW_BRIGHTNESS_MIN + FLOW_BRIGHTNESS_MAX) / 2
             drift = np.random.uniform(0.02, FLOW_HSV_DRIFT_MAX)
-            self.blobs.append(FlowBlob(color, phase, speed, width, brightness, drift))
+            self.blobs.append(FlowBlob(color, width, brightness, drift, 2 * np.pi * i / self.n_colors))
+
+    def _init_shafts(self):
+        """All arrays are (n_colors, 2) except shaft_life, which both shafts of a colour share."""
+        n = self.n_colors
+        age = np.random.uniform(0.0, 1.0, n)
+        self.shaft_age = np.stack([age, (age + 0.5) % 1.0], axis=1)     # 0-1, brightest at 0.5
+        self.shaft_life = np.random.permutation(np.linspace(*SHAFT_LIFE, n))
+        self.shaft_position = np.random.permutation(2 * n).reshape(n, 2) / (2 * n)
+        self.shaft_speed = np.zeros((n, 2))
+        self.shaft_width = np.zeros((n, 2))
+        for shaft in np.ndindex(n, 2):
+            self._vary_shaft(shaft)
+
+    def _vary_shaft(self, shaft):
+        self.shaft_speed[shaft] = np.random.choice([-1, 1]) * np.random.uniform(*SHAFT_SPEED)
+        self.shaft_width[shaft] = np.random.uniform(*SHAFT_WIDTH)
+
+    def light(self, positions):
+        """positions: (n,) 0-1. Return (n, n_colors), 1 in the middle of a fully grown shaft."""
+        delta = np.asarray(positions)[:, None, None] - self.shaft_position
+        delta -= np.round(delta)
+        width = self.shaft_width * np.array([[blob.width] for blob in self.blobs])
+        growth = np.sin(np.pi * self.shaft_age) ** 2    # both shafts of a colour add up to 1
+        return (np.exp(-delta ** 2 / (2.0 * width ** 2)) * growth).sum(axis=2)
 
     def update_from_screen(self, pixels, artwork_shape=None):
         """pixels: (n, 3) RGB 0-255 of the whole picture; averages per LED have lost its small areas.
@@ -120,12 +153,15 @@ class FlowPalette:
         for blob in self.blobs:
             blob.color_current = lerp_hsv(blob.color_start, blob.color_target, t)
 
-        for blob in self.blobs:
-            speed_offset = blob.speed - FLOW_BASE_SPEED
-            effective_speed = base_speed + speed_offset
-            blob.phase += effective_speed * dt
-            blob.phase += bass * FLOW_BASS_SPEED_BOOST * dt
-            blob.phase %= 1.0
+        travel = (base_speed + bass * FLOW_BASS_SPEED_BOOST) * dt
+        self.shaft_position = (self.shaft_position + self.shaft_speed * travel) % 1.0
+        self.shaft_age += travel / self.shaft_life[:, None]
+        for shaft in zip(*np.nonzero(self.shaft_age >= 1.0)):
+            self.shaft_age[shaft] %= 1.0
+            self._vary_shaft(shaft)
+            darkest = _GRID[self.light(_GRID).sum(axis=1).argmin()]
+            # Reaches that place when it is brightest
+            self.shaft_position[shaft] = (darkest - self.shaft_speed[shaft] * self.shaft_life[shaft[0]] * 0.5) % 1.0
 
         for blob in self.blobs:
             blob.hsv_drift_phase += dt * 1.5
@@ -134,29 +170,22 @@ class FlowPalette:
 def render_flowing(clockwise_t, palette, bass, brightness, mid=0.0,
                    min_brightness=0.05):
     """clockwise_t: LED positions 0-1. min_brightness is the level at bass = 0, limited to 0.02 or more."""
-    n_leds = len(clockwise_t)
-    rgb = np.zeros((n_leds, 3), dtype=np.float64)
-
-    for blob in palette.blobs:
-        delta = clockwise_t - blob.phase
-        delta = delta - np.round(delta)
-
-        w = blob.width
-        if w <= 0:
-            continue
-        two_sigma_sq = 2.0 * w * w
-        influence = np.exp(-(delta * delta) / two_sigma_sq)
-
+    colors = np.zeros((len(palette.blobs), 3))
+    for i, blob in enumerate(palette.blobs):
         # color_current stays unshifted so that the crossfade still ends on its target
         render_color = blob.color_current
         if blob.hsv_drift_rate > 0:
             drift_amp = blob.hsv_drift_rate * (1.0 + mid * FLOW_MID_DRIFT_BOOST)
             h, s, v = rgb_to_hsv(blob.color_current)
-            h_delta = drift_amp * 0.016 * np.sin(blob.hsv_drift_phase + blob.phase * 6.28)
+            h_delta = drift_amp * 0.016 * np.sin(blob.hsv_drift_phase)
             render_color = hsv_to_rgb((h + h_delta) % 1.0, s, v)
 
-        color_scaled = render_color * blob.brightness * influence[:, np.newaxis]
-        rgb += color_scaled
+        colors[i] = render_color * blob.brightness
+
+    light = palette.light(clockwise_t)
+    weights = light ** SHAFT_CONTRAST + 1e-12
+    rgb = weights @ colors / weights.sum(axis=1, keepdims=True)
+    rgb *= np.minimum(light.sum(axis=1, keepdims=True), SHAFT_MERGED_LEVEL)
 
     bass_floor = max(min_brightness, 0.02)
     bass_mod = bass_floor + bass * FLOW_BASS_BRIGHT_RANGE

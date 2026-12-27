@@ -2,7 +2,7 @@
 
 UnifiedEngine(config, audio_device), interface in BaseEngine
     display off, audio off   static or animated colour
-    display on,  audio off   screen colours; effect "flowing" rotates them around the monitor
+    display on,  audio off   screen colours; effect "flowing" lets them drift as shafts of light
     display off, audio on    chosen colour with audio reaction
     display on,  audio on    screen colours with audio reaction
     media_detector           read by the UI

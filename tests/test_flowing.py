@@ -3,8 +3,8 @@
 테스트 포인트:
 1. FlowPalette 초기화 — 기본 색상으로 blob 생성
 2. update_from_screen — palette 추출 + crossfade 시작
-3. tick — phase 진행, crossfade, HSV drift
-4. render_flowing — 가우시안 blend, soft clamp
+3. tick — 빛줄기 이동, crossfade, HSV drift
+4. render_flowing — 빛줄기 합성, soft clamp
 5. 음악 반응 — bass → 밝기, mid → drift
 6. warm start — 프레임 간 색상 순서 안정
 7. 성능 — 75 LED, 5 blobs < 0.5ms
@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.flowing import (
     FlowBlob, FlowPalette, render_flowing,
     _smooth_step,
-    FLOW_N_COLORS, FLOW_BASE_SPEED,
+    FLOW_N_COLORS, FLOW_BASE_SPEED, SHAFT_CONTRAST,
 )
 from core.hsv_utils import rgb_to_hsv, hsv_to_rgb, lerp_hsv
 
@@ -35,15 +35,12 @@ def test_palette_init():
     # 각 blob이 유효한 상태인지 확인
     for i, blob in enumerate(p.blobs):
         assert blob.color_current.shape == (3,)
-        assert 0 <= blob.phase <= 1
         assert blob.width > 0
         assert blob.brightness > 0
         assert blob.color_current.max() > 50  # 검은색이 아님
 
-    # 균등 배치
-    phases = [b.phase for b in p.blobs]
-    for i in range(1, len(phases)):
-        assert abs(phases[i] - phases[i-1] - 0.2) < 0.05
+    # 색마다 빛줄기 두 개, 균등 배치
+    assert np.allclose(np.sort(p.shaft_position, axis=None), np.arange(10) / 10)
 
     print("  ✓ test_palette_init")
 
@@ -104,21 +101,83 @@ def test_tick_crossfade():
     print("  ✓ test_tick_crossfade")
 
 
-def test_tick_phase_progress():
-    """tick: phase가 시간에 따라 진행 (회전)."""
-    p = FlowPalette(n_colors=3)
-    initial_phases = [b.phase for b in p.blobs]
+def _run(palette, seconds, base_speed=0.11, dt=0.05):
+    """Yield after each tick; 0.11 is the default of the speed setting."""
+    for _ in range(int(seconds / dt)):
+        palette.tick(dt, bass=0.0, mid=0.0, high=0.0, base_speed=base_speed)
+        yield
 
-    # 10초 동안 tick
-    for _ in range(600):
-        p.tick(1.0 / 60.0, bass=0.0, mid=0.0, high=0.0)
 
-    # phase가 변했는지 확인
-    for i, blob in enumerate(p.blobs):
-        assert blob.phase != initial_phases[i], \
-            f"Blob {i} phase should have changed"
+def test_shafts_move_both_ways():
+    """빛줄기가 양쪽으로 움직이고, 전체가 한 방향으로 돌지 않음."""
+    np.random.seed(1)
+    p = FlowPalette(n_colors=5)
+    moves = []
+    before = p.shaft_position
+    for _ in _run(p, 300):
+        step = (p.shaft_position - before + 0.5) % 1.0 - 0.5
+        moves.append(step[p.shaft_age > 0.02])      # new shafts start somewhere else
+        before = p.shaft_position
+    moves = np.concatenate(moves)
+    assert 0.3 < (moves > 0).mean() < 0.7
+    assert abs(moves.mean()) < 0.3 * np.abs(moves).mean()
 
-    print("  ✓ test_tick_phase_progress")
+    print("  ✓ test_shafts_move_both_ways")
+
+
+def test_hidden_colours_come_back():
+    """겹쳐서 가려진 색도 금방 다시 보임."""
+    x = np.arange(100) / 100
+    for seed in range(8):
+        np.random.seed(seed)
+        p = FlowPalette(n_colors=5)
+        hidden, longest = np.zeros(5), np.zeros(5)
+        for _ in _run(p, 120):
+            light = p.light(x)
+            weights = light ** SHAFT_CONTRAST
+            leads = weights >= 0.7 * weights.sum(axis=1, keepdims=True)
+            visible = (leads & (light >= 0.35)).any(axis=0)
+            hidden = np.where(visible, 0.0, hidden + 0.05)
+            longest = np.maximum(longest, hidden)
+        assert longest.max() < 15, f"seed {seed}: {longest}"
+        assert np.allclose(np.abs(np.diff(p.shaft_age)), 0.5)       # one shaft grows while the other fades
+
+    print("  ✓ test_hidden_colours_come_back")
+
+
+def test_shafts_appear_and_vanish_smoothly():
+    """새 빛줄기가 생기거나 사라질 때 LED가 튀지 않음."""
+    np.random.seed(2)
+    p = FlowPalette(n_colors=5)
+    ct = np.linspace(0, 1, 75, endpoint=False)
+    before = None
+    for _ in _run(p, 60, dt=0.03):
+        rgb = render_flowing(ct, p, bass=0.0, brightness=1.0, min_brightness=1.0)
+        if before is not None:
+            assert np.abs(rgb - before).max() < 15
+        before = rgb
+
+    print("  ✓ test_shafts_appear_and_vanish_smoothly")
+
+
+def test_merging_shafts_get_brighter_but_not_muddy():
+    """빨강과 청록이 합쳐지면 더 밝아지되 회색이 되지 않음."""
+    p = FlowPalette(n_colors=2)
+    for blob, color in zip(p.blobs, ((160, 20, 20), (20, 160, 160))):
+        blob.color_current = np.array(color, dtype=np.float32)
+        blob.brightness, blob.hsv_drift_rate = 1.0, 0.0
+    p.shaft_width[:] = 1.0
+    p.shaft_position[:] = [[0.5, 0.0], [0.5, 0.0]]
+
+    def middle(red_age, cyan_age):
+        p.shaft_age[:] = [[red_age, 0.0], [cyan_age, 0.0]]
+        return render_flowing(np.array([0.5]), p, bass=0.0, brightness=1.0, min_brightness=1.0)[0]
+
+    alone, merged = middle(0.4, 0.0), middle(0.4, 0.25)     # cyan has about half the light of red
+    assert merged[0] > alone[0]
+    assert merged[0] > 3 * merged[1], f"Expected red, got {merged}"
+
+    print("  ✓ test_merging_shafts_get_brighter_but_not_muddy")
 
 
 def test_tick_bass_speed_boost():
@@ -127,10 +186,9 @@ def test_tick_bass_speed_boost():
     p2 = FlowPalette(n_colors=1)
 
     # 동일 초기 상태
-    p1.blobs[0].phase = 0.0
-    p1.blobs[0].speed = FLOW_BASE_SPEED
-    p2.blobs[0].phase = 0.0
-    p2.blobs[0].speed = FLOW_BASE_SPEED
+    for p in (p1, p2):
+        p.shaft_position[:] = p.shaft_age[:] = 0.0
+        p.shaft_speed[:] = 0.5
 
     # p1: bass=0, p2: bass=1.0
     for _ in range(60):
@@ -138,8 +196,9 @@ def test_tick_bass_speed_boost():
         p2.tick(1.0 / 60, bass=1.0, mid=0.0, high=0.0)
 
     # bass가 높으면 더 많이 진행해야 함
-    assert p2.blobs[0].phase > p1.blobs[0].phase, \
-        f"Bass should boost speed: no_bass={p1.blobs[0].phase:.4f} vs bass={p2.blobs[0].phase:.4f}"
+    assert np.allclose(p1.shaft_position, 0.5 * FLOW_BASE_SPEED)
+    assert (p2.shaft_position > p1.shaft_position).all(), \
+        f"Bass should boost speed: no_bass={p1.shaft_position} vs bass={p2.shaft_position}"
 
     print("  ✓ test_tick_bass_speed_boost")
 
@@ -355,7 +414,10 @@ if __name__ == "__main__":
     test_palette_init()
     test_update_from_screen()
     test_tick_crossfade()
-    test_tick_phase_progress()
+    test_shafts_move_both_ways()
+    test_hidden_colours_come_back()
+    test_shafts_appear_and_vanish_smoothly()
+    test_merging_shafts_get_brighter_but_not_muddy()
     test_tick_bass_speed_boost()
     test_render_basic()
     test_render_bass_modulation()
