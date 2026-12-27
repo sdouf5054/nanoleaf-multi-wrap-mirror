@@ -294,6 +294,22 @@ class TestLostCapture(EngineLoopTest):
                 self.assertIn("실행 중", self.statuses[-1])
 
 
+class TestFlowingPalette(EngineLoopTest):
+    def test_small_colour_in_the_middle_of_the_screen_is_in_the_palette(self):
+        frame = np.full((32, 64, 3), (220, 40, 40), np.uint8)
+        frame[12:20, 24:40] = (100, 226, 233)       # 6 % of the screen, far from every LED
+        for params, palette in (
+                ({"color_effect": "flowing"}, "_mirror_flow_palette"),
+                ({"audio_enabled": True, "audio_mode": "flowing"}, "_flow_palette")):
+            with self.subTest(**params):
+                self.make_engine(**params)
+                self.engine._capture.grab = lambda: frame
+                self.run_loop(8)
+                colors = np.array([blob.color_current for blob in getattr(self.engine, palette).blobs])
+                self.assertLess(np.abs(colors - (100, 226, 233)).max(axis=1).min(), 3)
+                self.assertLess(np.abs(colors - (220, 40, 40)).max(axis=1).min(), 3)
+
+
 class TestSmoothing(EngineLoopTest):
     def brightness_after_a_cut(self, **params):
         """The screen turns from dark to bright. Returns the level of each later frame, 1 = final level."""

@@ -1,6 +1,6 @@
 """Dominant colours of a set of pixels, with numpy only.
 
-extract_dominant_colors(pixels, n_colors, ...)            K-means palette
+extract_dominant_colors(pixels, n_colors, ...)            palette of clearly different colours
 extract_zone_dominant(per_led_colors, zone_map, n_zones, ...)   one colour per zone
 Colours are RGB 0-255. Pixels at or below black_threshold (max of R, G, B) are ignored.
 """
@@ -8,25 +8,39 @@ Colours are RGB 0-255. Pixels at or below black_threshold (max of R, G, B) are i
 import numpy as np
 
 from core.hsv_utils import (
-    saturation_of as _saturation_of,
     saturation_array as _saturation_array,
     amplify_saturation as _amplify_saturation,
 )
 
 BLACK_THRESHOLD_DEFAULT = 15   # max(R, G, B); darker pixels count as letterbox bars
-KMEANS_MAX_ITER = 10           # enough to converge with 75 LEDs
-KMEANS_CONVERGE_ATOL = 1.0    # RGB distance per channel
+
+# Compared on 20 album covers, a thumbnail and stills of two videos; distances are in Oklab, black to white is 1
+_SAME_SHADE = 0.06      # colours this close are averaged into one palette colour
+_MIN_DISTANCE = 0.08    # between two palette colours
+_MIN_SHARE = 0.01       # of the pixels, 20 cells of a 64x32 frame
+_SHARE_EXPONENT = 0.35  # 1 would rank by area alone; a face with 5 % of the area then loses to shades of red
+_CHROMA_WEIGHT = 3.0    # the chroma of vivid colours is 0.2-0.3
+
+# https://bottosson.github.io/posts/oklab/
+_RGB_TO_LMS = np.array([[0.4122214708, 0.5363325363, 0.0514459929],
+                        [0.2119034982, 0.6806995451, 0.1073969566],
+                        [0.0883024619, 0.2817188376, 0.6299787005]])
+_LMS_TO_OKLAB = np.array([[0.2104542553, 0.7936177850, -0.0040720468],
+                          [1.9779984951, -2.4285922050, 0.4505937099],
+                          [0.0259040371, 0.7827717662, -0.8086757660]])
 
 
 def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_DEFAULT,
-                            prev_centroids=None, saturation_weight=0.0):
-    """Args:
+                            prev_colors=None):
+    """Small areas count too if their colour is vivid or unlike the rest.
+
+    Args:
         pixels: (n, 3)
-        prev_centroids: (n_colors, 3) start values from the previous call, or None
-        saturation_weight: 0-1, share of the saturation in the sort order; not used with prev_centroids
+        prev_colors: (n_colors, 3) result of the previous call, or None; only decides the order
 
     Returns:
-        colors: (n_colors, 3) float32, most important first or in the order of prev_centroids
+        colors: (n_colors, 3) float32, largest area first or in the order of prev_colors;
+            colours repeat if the pixels have fewer different ones
         ratios: (n_colors,) float32 shares of the pixels, sum 1
     """
     pixels = np.asarray(pixels, dtype=np.float32)
@@ -40,39 +54,64 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
     if len(valid) < max(n_colors, 3):
         valid = pixels
 
-    if len(valid) <= n_colors:
-        colors = np.zeros((n_colors, 3), dtype=np.float32)
-        ratios = np.zeros(n_colors, dtype=np.float32)
-        for i in range(min(len(valid), n_colors)):
-            colors[i] = valid[i]
-            ratios[i] = 1.0 / len(valid)
-        if len(valid) > 0:
-            for i in range(len(valid), n_colors):
-                colors[i] = valid[-1]
-        return colors, ratios
+    if len(valid) == 0:
+        return np.zeros((n_colors, 3), dtype=np.float32), np.zeros(n_colors, dtype=np.float32)
 
-    # 2. K-means
-    centroids, labels, counts = _kmeans_numpy(
-        valid, n_colors,
-        max_iter=KMEANS_MAX_ITER,
-        prev_centroids=prev_centroids,
-    )
+    colors, ratios = _pick_colors(*_group_similar(valid), n_colors)
 
-    if prev_centroids is not None and prev_centroids.shape == (n_colors, 3):
+    if prev_colors is not None and prev_colors.shape == (n_colors, 3):
         # Keeps the order of the previous palette, so colours do not swap places
-        order = _match_to_previous(centroids, prev_centroids)
+        order = _match_to_previous(colors, prev_colors)
     else:
-        order = _score_order(centroids, counts, saturation_weight)
+        order = np.argsort(-ratios, kind="stable")
 
-    centroids = centroids[order]
-    counts = counts[order]
+    return colors[order].astype(np.float32), ratios[order].astype(np.float32)
 
-    total = counts.sum()
-    ratios = (counts / total).astype(np.float32) if total > 0 else np.full(
-        n_colors, 1.0 / n_colors, dtype=np.float32
-    )
 
-    return centroids.astype(np.float32), ratios
+def _to_oklab(rgb):
+    """rgb: (n, 3) 0-255. Return (n, 3): lightness 0-1 and two colour axes."""
+    c = rgb / 255.0
+    linear = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    return np.cbrt(linear @ _RGB_TO_LMS.T) @ _LMS_TO_OKLAB.T
+
+
+def _group_similar(pixels):
+    """Return (rgb, shares): the mean colour and the share of the pixels of each 16x16x16 RGB cube in use."""
+    r, g, b = pixels.astype(np.int32).T >> 4
+    _, group, counts = np.unique(r * 256 + g * 16 + b, return_inverse=True, return_counts=True)
+    sums = np.stack([np.bincount(group, pixels[:, i]) for i in range(3)], axis=1)
+    return sums / counts[:, None], counts / len(pixels)
+
+
+def _pick_colors(rgb, shares, n_colors):
+    """Return (colors, ratios), n_colors each. rgb: (n, 3), shares: (n,) with the sum 1."""
+    lab = _to_oklab(rgb)
+    distances = np.linalg.norm(lab[:, None] - lab[None], axis=2)
+    same_shade = distances < _SAME_SHADE
+    vividness = 1.0 + _CHROMA_WEIGHT * np.hypot(lab[:, 1], lab[:, 2])
+
+    picks = [int((same_shade @ shares).argmax())]
+    while len(picks) < n_colors:
+        to_picks = distances[:, picks].min(axis=1)
+        free = to_picks >= _MIN_DISTANCE
+        area = same_shade @ (shares * free)
+        score = area ** _SHARE_EXPONENT * vividness * to_picks * (free & (area >= _MIN_SHARE))
+        best = int(score.argmax())
+        if score[best] <= 0:
+            break
+        picks.append(best)
+
+    nearest = distances[:, picks].argmin(axis=1)
+    ratios = np.bincount(nearest, shares, minlength=len(picks))
+    colors = np.array([
+        np.average(rgb, axis=0, weights=shares * same_shade[pick] * (nearest == i))
+        for i, pick in enumerate(picks)
+    ])
+
+    repeats = np.ones(len(picks), dtype=np.int32)
+    while repeats.sum() < n_colors:
+        repeats[(ratios / (repeats + 1)).argmax()] += 1
+    return np.repeat(colors, repeats, axis=0), np.repeat(ratios / repeats, repeats)
 
 
 def extract_zone_dominant(per_led_colors, zone_map, n_zones,
@@ -157,24 +196,9 @@ def extract_zone_dominant(per_led_colors, zone_map, n_zones,
     return zone_colors
 
 
-def _score_order(centroids, counts, saturation_weight=0.0):
-    k = len(centroids)
-    if saturation_weight <= 0:
-        return np.argsort(-counts)
-
-    total = counts.sum()
-    if total <= 0:
-        return np.arange(k)
-
-    area_norm = counts / total
-    sats = np.array([_saturation_of(centroids[i]) for i in range(k)])
-    score = area_norm * (1.0 - saturation_weight) + sats * saturation_weight
-    return np.argsort(-score)
-
-
-def _match_to_previous(centroids, prev_centroids):
-    """Return the index of the closest free centroid for each previous one."""
-    k = len(centroids)
+def _match_to_previous(colors, prev_colors):
+    """Return the index of the closest free colour for each previous one."""
+    k = len(colors)
     used = set()
     order = np.full(k, -1, dtype=np.int32)
 
@@ -184,7 +208,7 @@ def _match_to_previous(centroids, prev_centroids):
         for ci in range(k):
             if ci in used:
                 continue
-            dist = float(np.sum((centroids[ci] - prev_centroids[pi]) ** 2))
+            dist = float(np.sum((colors[ci] - prev_colors[pi]) ** 2))
             if dist < best_dist:
                 best_dist = dist
                 best_ci = ci
@@ -205,68 +229,3 @@ def _filter_black_pixels(pixels, threshold=BLACK_THRESHOLD_DEFAULT):
         return pixels
     brightness = pixels.max(axis=1)
     return pixels[brightness > threshold]
-
-
-def _kmeans_numpy(pixels, k, max_iter=KMEANS_MAX_ITER, prev_centroids=None):
-    """Return (centroids, labels, counts). prev_centroids: start values, or None for K-means++."""
-    n = len(pixels)
-
-    if n <= k:
-        centroids = np.zeros((k, 3), dtype=np.float32)
-        centroids[:n] = pixels[:n]
-        if n > 0:
-            for i in range(n, k):
-                centroids[i] = pixels[-1]
-        labels = np.arange(min(n, k), dtype=np.int32)
-        counts = np.ones(k, dtype=np.float64)
-        return centroids, labels, counts
-
-    if prev_centroids is not None and prev_centroids.shape == (k, 3):
-        centroids = prev_centroids.copy().astype(np.float32)
-    else:
-        centroids = _kmeans_pp_init(pixels, k)
-
-    labels = np.zeros(n, dtype=np.int32)
-    counts = np.zeros(k, dtype=np.float64)
-
-    for _ in range(max_iter):
-        dists = np.array([np.sum((pixels - c) ** 2, axis=1) for c in centroids])
-        labels = dists.argmin(axis=0).astype(np.int32)
-
-        new_centroids = np.zeros_like(centroids)
-        counts = np.zeros(k, dtype=np.float64)
-
-        for ki in range(k):
-            mask = labels == ki
-            count = mask.sum()
-            if count > 0:
-                new_centroids[ki] = pixels[mask].mean(axis=0)
-                counts[ki] = count
-            else:
-                new_centroids[ki] = centroids[ki]
-
-        if np.allclose(centroids, new_centroids, atol=KMEANS_CONVERGE_ATOL):
-            centroids = new_centroids
-            break
-        centroids = new_centroids
-
-    return centroids, labels, counts
-
-
-def _kmeans_pp_init(pixels, k):
-    n = len(pixels)
-    centroids = np.zeros((k, 3), dtype=np.float32)
-    idx = np.random.randint(n)
-    centroids[0] = pixels[idx]
-
-    for ci in range(1, k):
-        dists = np.array([np.sum((pixels - centroids[j]) ** 2, axis=1) for j in range(ci)])
-        min_dists = dists.min(axis=0)
-        total = min_dists.sum()
-        if total > 0:
-            idx = np.random.choice(n, p=min_dists / total)
-        else:
-            idx = np.random.randint(n)
-        centroids[ci] = pixels[idx]
-
-    return centroids

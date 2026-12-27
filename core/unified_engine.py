@@ -108,6 +108,7 @@ class UnifiedEngine(BaseEngine):
         self._bd_smooth = None
 
         self._per_led_colors = None
+        self._screen_pixels = None      # (n_grid, 3) RGB 0-255, the frame of _per_led_colors
         self._zone_map = None
         self._prev_zone_dominant = None
 
@@ -248,6 +249,7 @@ class UnifiedEngine(BaseEngine):
     def _init_display_resources(self, ep):
         self._init_capture()
         self._per_led_colors = np.zeros((self._led_count, 3), dtype=np.float32)
+        self._screen_pixels = None
         if ep.mirror_n_zones != N_ZONES_PER_LED:
             self._zone_map = _build_led_zone_map_by_side(self.config, ep.mirror_n_zones)
         if not ep.audio_enabled:
@@ -790,19 +792,12 @@ class UnifiedEngine(BaseEngine):
             self._display_change_flag.set()
             return None
 
-        try:
-            grid_flat = frame.reshape(-1, 3).astype(np.float32)
-            per_led_raw = self._weight_matrix @ grid_flat
-        except (ValueError, IndexError):
-            return None
-
         palette = self._mirror_flow_palette
         now = time.monotonic()
 
-        if (per_led_raw is not None
-                and per_led_raw.sum() > 0
+        if (frame.any()
                 and (now - self._mirror_flow_last_update) > ep.flowing_interval):
-            palette.update_from_screen(per_led_raw)
+            palette.update_from_screen(frame.reshape(-1, 3))
             self._mirror_flow_last_update = now
 
         palette.tick(
@@ -1046,11 +1041,11 @@ class UnifiedEngine(BaseEngine):
 
     def _render_flowing_mode(self, ep, bass, mid, high,
                              frame_interval, loop_start, frame_base_colors):
-        if (self._per_led_colors is not None
-                and self._per_led_colors.sum() > 0
+        if (self._screen_pixels is not None
+                and self._screen_pixels.any()
                 and self._flow_palette is not None
                 and (loop_start - self._flow_last_update) > ep.flowing_interval):
-            self._flow_palette.update_from_screen(self._per_led_colors)
+            self._flow_palette.update_from_screen(self._screen_pixels)
             self._flow_last_update = loop_start
 
         if self._flow_palette is not None:
@@ -1090,6 +1085,7 @@ class UnifiedEngine(BaseEngine):
         try:
             grid_flat = screen_frame.reshape(-1, 3).astype(np.float32)
             raw_per_led = self._weight_matrix @ grid_flat
+            self._screen_pixels = grid_flat
 
             if ep.audio_mode == AUDIO_FLOWING:
                 self._per_led_colors = raw_per_led

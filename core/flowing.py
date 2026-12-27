@@ -1,7 +1,7 @@
 """Flowing effect: dominant screen colours rotate clockwise around the monitor.
 
 FlowPalette(n_colors)
-    update_from_screen(per_led_colors)   extract a new palette and start the crossfade
+    update_from_screen(pixels)   extract a new palette and start the crossfade
     tick(dt, bass, mid, high, base_speed)
 render_flowing(clockwise_t, palette, ...) -> (n_leds, 3) float32 RGB 0-255
 
@@ -27,13 +27,6 @@ FLOW_BASS_BRIGHT_RANGE = 0.6   # added at bass = 1
 FLOW_MID_DRIFT_BOOST = 0.5     # relative drift increase at mid = 1
 FLOW_BASS_SPEED_BOOST = 0.02   # perimeters per second at bass = 1
 
-# RGB distance from the previous palette, average and largest
-_WARM_START_RESET_THRESHOLD = 80.0
-_WARM_START_PER_CENTROID_THRESHOLD = 120.0
-
-# RGB distance to every colour now on the screen
-_GHOST_DISTANCE_THRESHOLD = 60.0
-
 # Shown until the first screen frame arrives
 _DEFAULT_INIT_COLORS = np.array([
     [255, 200, 150],  # warm white
@@ -47,11 +40,6 @@ _DEFAULT_INIT_COLORS = np.array([
 def _smooth_step(t):
     t = max(0.0, min(1.0, t))
     return t * t * (3.0 - 2.0 * t)
-
-
-def _min_dist_to_set(color, color_set):
-    dists = np.sqrt(np.sum((color_set - color) ** 2, axis=1))
-    return float(np.min(dists))
 
 
 class FlowBlob:
@@ -79,7 +67,7 @@ class FlowPalette:
         self.blobs = []
         self.transition_progress = 1.0
         self.transition_duration = FLOW_TRANSITION_DURATION
-        self._prev_centroids = None
+        self._prev_colors = None
 
         self._init_default_blobs()
 
@@ -94,55 +82,17 @@ class FlowPalette:
             drift = np.random.uniform(0.02, FLOW_HSV_DRIFT_MAX)
             self.blobs.append(FlowBlob(color, phase, speed, width, brightness, drift))
 
-    def update_from_screen(self, per_led_colors):
-        """per_led_colors: (n, 3) RGB 0-255."""
-        if per_led_colors is None or len(per_led_colors) == 0:
+    def update_from_screen(self, pixels):
+        """pixels: (n, 3) RGB 0-255 of the whole picture; averages per LED have lost its small areas."""
+        if pixels is None or len(pixels) == 0:
             return
 
-        fresh_colors, fresh_ratios = extract_dominant_colors(
-            per_led_colors,
+        colors, ratios = extract_dominant_colors(
+            pixels,
             n_colors=self.n_colors,
             black_threshold=15,
-            prev_centroids=None,
+            prev_colors=self._prev_colors,
         )
-
-        use_warm_start = False
-        if self._prev_centroids is not None:
-            per_centroid_dists = np.sqrt(np.sum(
-                (fresh_colors - self._prev_centroids) ** 2, axis=1
-            ))
-            avg_dist = float(np.mean(per_centroid_dists))
-            max_dist = float(np.max(per_centroid_dists))
-
-            use_warm_start = (
-                avg_dist < _WARM_START_RESET_THRESHOLD
-                and max_dist < _WARM_START_PER_CENTROID_THRESHOLD
-            )
-
-        if use_warm_start:
-            warm_colors, warm_ratios = extract_dominant_colors(
-                per_led_colors,
-                n_colors=self.n_colors,
-                black_threshold=15,
-                prev_centroids=self._prev_centroids,
-            )
-
-            # Warm-started K-means can hold on to colours that left the screen
-            final_colors = warm_colors.copy()
-            final_ratios = warm_ratios.copy()
-
-            for i in range(self.n_colors):
-                min_dist = _min_dist_to_set(warm_colors[i], fresh_colors)
-                if min_dist > _GHOST_DISTANCE_THRESHOLD:
-                    best_fresh_idx = np.argmin(
-                        np.sqrt(np.sum((fresh_colors - warm_colors[i]) ** 2, axis=1))
-                    )
-                    final_colors[i] = fresh_colors[best_fresh_idx]
-                    final_ratios[i] = fresh_ratios[best_fresh_idx]
-
-            colors, ratios = final_colors, final_ratios
-        else:
-            colors, ratios = fresh_colors, fresh_ratios
 
         for i in range(min(len(self.blobs), self.n_colors)):
             blob = self.blobs[i]
@@ -153,7 +103,7 @@ class FlowPalette:
             blob.width = FLOW_WIDTH_MIN + area * (FLOW_WIDTH_MAX - FLOW_WIDTH_MIN)
             blob.brightness = FLOW_BRIGHTNESS_MIN + area * (FLOW_BRIGHTNESS_MAX - FLOW_BRIGHTNESS_MIN)
 
-        self._prev_centroids = colors.copy()
+        self._prev_colors = colors.copy()
         self.transition_progress = 0.0
 
     def tick(self, dt, bass, mid, high, base_speed=FLOW_BASE_SPEED):

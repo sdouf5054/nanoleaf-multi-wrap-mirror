@@ -138,17 +138,17 @@ def test_warm_start_reset_on_big_change():
     for _ in range(200):
         p.tick(0.016, 0.0, 0.0, 0.0)
 
-    assert p._prev_centroids is not None
-    old_prev = p._prev_centroids.copy()
+    assert p._prev_colors is not None
+    old_prev = p._prev_colors.copy()
 
     # 매우 다른 색으로 변경 (파랑)
     blue_led = np.tile([0, 0, 255], (75, 1)).astype(np.float32)
     p.update_from_screen(blue_led)
 
-    # prev_centroids가 파랑 계열로 갱신되어야 함 (리셋됨)
-    new_prev = p._prev_centroids
+    # prev_colors가 파랑 계열로 갱신되어야 함 (리셋됨)
+    new_prev = p._prev_colors
     assert new_prev[:, 2].mean() > 150, \
-        f"prev_centroids should be blue after reset, got {new_prev}"
+        f"prev_colors should be blue after reset, got {new_prev}"
 
     print("  ✓ warm start 리셋 확인 (큰 변화 시)")
 

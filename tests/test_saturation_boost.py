@@ -10,7 +10,8 @@ import sys, os
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.color_extract import extract_zone_dominant, _saturation_of
+from core.color_extract import extract_zone_dominant
+from core.hsv_utils import saturation_of as _saturation_of
 
 
 def _make_zone(zone_pixels_list, zone_map_value, start_idx):

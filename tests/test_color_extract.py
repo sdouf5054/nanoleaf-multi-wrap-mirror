@@ -3,7 +3,7 @@
 기존 테스트 + 추가:
 - 순서 안정성 (warm start + greedy matching)
 - EMA 스무딩 (extract_zone_dominant)
-- 채도 가중 정렬 (saturation_weight)
+- 면적이 작아도 눈에 띄는 색
 - 프레임 시뮬레이션 (연속 호출 안정성)
 """
 
@@ -18,7 +18,6 @@ from core.color_extract import (
     extract_zone_dominant,
     _filter_black_pixels,
     _match_to_previous,
-    _saturation_of,
 )
 
 
@@ -89,7 +88,7 @@ def test_order_stability_with_warm_start():
     c1, _ = extract_dominant_colors(pixels, n_colors=3)
     prev = c1
     for i in range(10):
-        c, _ = extract_dominant_colors(pixels, n_colors=3, prev_centroids=prev)
+        c, _ = extract_dominant_colors(pixels, n_colors=3, prev_colors=prev)
         for j in range(3):
             diff = np.abs(c[j] - prev[j]).max()
             assert diff < 30, f"Iter {i} cluster {j}: diff={diff:.1f}"
@@ -112,7 +111,7 @@ def test_order_stability_with_noise():
     for _ in range(20):
         noisy = base + np.random.uniform(-10, 10, base.shape).astype(np.float32)
         np.clip(noisy, 0, 255, out=noisy)
-        c, _ = extract_dominant_colors(noisy, n_colors=3, prev_centroids=prev)
+        c, _ = extract_dominant_colors(noisy, n_colors=3, prev_colors=prev)
         for j in range(3):
             if np.argmax(c[j]) != np.argmax(prev[j]):
                 order_changes += 1
@@ -163,23 +162,48 @@ def test_zone_dominant_warm_start():
     print("  ✓ test_zone_dominant_warm_start")
 
 
-def test_saturation_weight():
-    """채도 가중: 면적 작지만 채도 높은 색이 올라오는지."""
-    np.random.seed(42)
-    pixels = np.vstack([
-        np.tile([128, 128, 128], (40, 1)),
-        np.tile([255, 0, 0], (20, 1)),
-        np.tile([100, 100, 100], (15, 1)),
-    ]).astype(np.float32)
+def _nearest(colors, color):
+    """RGB distance from color to the closest palette colour."""
+    return float(np.sqrt(((colors - color) ** 2).sum(axis=1)).min())
 
-    c_no, _ = extract_dominant_colors(pixels, n_colors=3, saturation_weight=0.0)
-    sat_no = _saturation_of(c_no[0])
 
-    c_yes, _ = extract_dominant_colors(pixels, n_colors=3, saturation_weight=0.5)
-    sat_yes = _saturation_of(c_yes[0])
+# A red cat in front of a night sky, with the face of a person in cyan
+_CAT_PICTURE = (((235, 60, 60), 0.45), ((180, 35, 45), 0.20), ((150, 28, 38), 0.10),
+                ((22, 13, 37), 0.20), ((100, 226, 233), 0.05))
 
-    assert sat_yes >= sat_no - 0.1
-    print(f"  ✓ test_saturation_weight (no={sat_no:.2f}, weighted={sat_yes:.2f})")
+
+def _picture(parts, n=2048, noise=6):
+    pixels = np.vstack([np.tile(color, (round(share * n), 1)) for color, share in parts])
+    pixels = pixels + np.random.default_rng(0).uniform(-noise, noise, pixels.shape)
+    return np.clip(pixels, 0, 255).astype(np.float32)
+
+
+def test_small_but_striking_colour_is_kept():
+    colors, _ = extract_dominant_colors(_picture(_CAT_PICTURE), n_colors=5)
+    for name, color in (("red", (235, 60, 60)), ("night sky", (22, 13, 37)), ("cyan face", (100, 226, 233))):
+        assert _nearest(colors, color) < 15, f"{name} is missing in {colors.astype(int).tolist()}"
+
+
+def test_specks_are_ignored():
+    colors, _ = extract_dominant_colors(
+        _picture((((235, 60, 60), 0.995), ((100, 226, 233), 0.005))), n_colors=5)
+    assert _nearest(colors, (100, 226, 233)) > 100
+
+
+def test_spare_colours_repeat_the_largest_areas():
+    colors, ratios = extract_dominant_colors(
+        _picture((((235, 60, 60), 0.8), ((22, 13, 37), 0.2)), noise=0), n_colors=5)
+    reds = colors[:, 0] > 200
+    assert reds.sum() == 4
+    assert abs(ratios[reds].sum() - 0.8) < 0.01
+
+
+def test_same_picture_gives_same_palette():
+    pixels = _picture(_CAT_PICTURE)
+    first, _ = extract_dominant_colors(pixels, n_colors=5)
+    for _ in range(5):
+        again, _ = extract_dominant_colors(pixels, n_colors=5, prev_colors=first)
+        assert np.array_equal(again, first)
 
 
 def test_match_to_previous():
@@ -231,7 +255,7 @@ def test_performance():
     t0 = time.perf_counter()
     prev = None
     for _ in range(n_runs):
-        c, _ = extract_dominant_colors(pixels, n_colors=5, prev_centroids=prev)
+        c, _ = extract_dominant_colors(pixels, n_colors=5, prev_colors=prev)
         prev = c
     elapsed = (time.perf_counter() - t0) / n_runs * 1000
     print(f"  ✓ test_performance: {elapsed:.3f}ms", end="")
@@ -255,7 +279,10 @@ if __name__ == "__main__":
     test_order_stability_with_noise()
     test_zone_dominant_smoothing()
     test_zone_dominant_warm_start()
-    test_saturation_weight()
+    test_small_but_striking_colour_is_kept()
+    test_specks_are_ignored()
+    test_spare_colours_repeat_the_largest_areas()
+    test_same_picture_gives_same_palette()
     test_match_to_previous()
     test_frame_simulation()
 
