@@ -57,7 +57,7 @@ class MacAudioSource:
     sample_rate = SAMPLE_RATE
 
     def __init__(self, block_size, on_block):
-        """on_block: called with a (block_size,) float32 array on a system thread."""
+        """on_block: called on a system thread with a (block_size,) float32 array, or 1 s of zeros when the stream ends."""
         self._block_size = block_size
         self._on_block = on_block
         self._pending = np.empty(0, dtype=np.float32)
@@ -123,7 +123,8 @@ class MacAudioSource:
         self._pending = buf
 
     def _on_stopped(self, by_user):
-        self._on_block(np.zeros(self._block_size, dtype=np.float32))   # the LEDs would freeze at the last level
+        # The LEDs would freeze at the last level; AudioEngine analyses more samples than one block
+        self._on_block(np.zeros(SAMPLE_RATE, dtype=np.float32))
         if by_user or self._closed.is_set():
             return
         # A stream cannot safely be closed and reopened from its own callback
