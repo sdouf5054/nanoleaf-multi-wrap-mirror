@@ -30,8 +30,10 @@ _SPARE_MIN_SHARE = 0.003        # of the pixels, for the colours that take such 
 # scattered things; compared on 191 covers as frames of 64x32
 _ACCENT_MAX = 2
 _ACCENT_MIN_CELLS = 3           # of one connected patch; single cells are noise
-_ACCENT_MIN_CHROMA = 0.10       # of the most vivid cell of that patch
-_ACCENT_EDGE_CHROMA = 0.06      # of the other cells, which are partly mixed with the surroundings
+_ACCENT_MIN_VIVIDNESS = 0.6     # chroma of the most vivid cell of that patch, relative to the top 1 % of the picture
+_ACCENT_MIN_CHROMA = (0.05, 0.10)       # limits of the chroma that results; green hair on a grey cover has 0.066
+_ACCENT_EDGE_VIVIDNESS = 0.8    # relative to that chroma, for the other cells, which are mixed with the surroundings
+_ACCENT_EDGE_CHROMA = 0.06      # is enough for them in any picture
 _ACCENT_HUE_DISTANCE = np.radians(60)
 _ACCENT_HUE_RANGE = np.radians(30)      # to both sides; shades within it count as one hue
 _ACCENT_CHROMA_EXPONENT = 1.5   # with 1 the shade was duller than what one notices, e.g. a grey-blue for a sky
@@ -178,7 +180,9 @@ def _find_accent(pixels, shape, colors, black_threshold):
     """
     lab = _to_oklab(pixels)
     chroma, hue = np.hypot(lab[:, 1], lab[:, 2]), np.arctan2(lab[:, 2], lab[:, 1])
-    candidate = (chroma >= _ACCENT_EDGE_CHROMA) & (pixels.max(axis=1) > black_threshold)
+    min_chroma = np.clip(_ACCENT_MIN_VIVIDNESS * np.percentile(chroma, 99), *_ACCENT_MIN_CHROMA)
+    edge_chroma = min(_ACCENT_EDGE_VIVIDNESS * min_chroma, _ACCENT_EDGE_CHROMA)
+    candidate = (chroma >= edge_chroma) & (pixels.max(axis=1) > black_threshold)
     for _, a, b in _to_oklab(colors):
         if np.hypot(a, b) >= _NEUTRAL_CHROMA:
             candidate &= _hue_distance(hue, np.arctan2(b, a)) >= _ACCENT_HUE_DISTANCE
@@ -190,7 +194,7 @@ def _find_accent(pixels, shape, colors, black_threshold):
         if glow[i] <= 0:
             break
         family = families[i]
-        if any(len(patch) >= _ACCENT_MIN_CELLS and chroma[patch].max() >= _ACCENT_MIN_CHROMA
+        if any(len(patch) >= _ACCENT_MIN_CELLS and chroma[patch].max() >= min_chroma
                for patch in _connected_patches(family.reshape(shape))):
             return _vivid_shade(pixels[family]), int(family.sum())
     return None

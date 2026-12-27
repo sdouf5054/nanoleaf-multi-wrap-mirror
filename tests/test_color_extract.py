@@ -260,6 +260,38 @@ def test_scattered_shades_of_one_hue_count_together():
     assert min(_nearest(colors, pink[-1]) for pink in pinks) < 25, colors.astype(int).tolist()
 
 
+def _portrait_cover(hair):
+    """White cover with a photo in the middle: grey wall, brown skin and 18 cells of hair."""
+    cover = np.full((32, 64, 3), 229, dtype=np.float32)
+    cover[6:26, 18:46] = (98, 93, 93)
+    cover[12:26, 24:40] = (80, 48, 38)
+    cover[14:18, 28:34] = (185, 111, 84)
+    cover[9:12, 29:35] = hair
+    return np.clip(cover + np.random.default_rng(4).integers(-2, 3, cover.shape), 0, 255).reshape(-1, 3)
+
+
+def test_muted_colour_counts_in_a_grey_cover_only():
+    green = (67, 91, 53)
+    colors, _ = extract_dominant_colors(_portrait_cover(green), n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, green) < 5
+
+    vivid = _crimson_cover(_SYMBOL)
+    vivid.reshape(32, 64, 3)[2:4, 30:33] = green
+    colors, _ = extract_dominant_colors(vivid, n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, green) > 30
+
+
+def test_tint_of_a_grey_is_no_accent():
+    tint = (150, 164, 150)
+    cover = np.full((32, 64, 3), 229, dtype=np.float32)
+    cover[6:26, 18:46] = 98
+    cover[9:12, 29:35] = tint
+    pixels = cover.reshape(-1, 3)
+    screen, _ = extract_dominant_colors(pixels, n_colors=5)
+    artwork, _ = extract_dominant_colors(pixels, n_colors=5, artwork_shape=(32, 64))
+    assert np.array_equal(screen, artwork)
+
+
 def test_one_odd_cell_does_not_decide_the_shade():
     pink, dark_red = (236, 150, 178), (173, 40, 70)
     cover = _asphalt_cover((2, 15, 4, 4, pink), (4, 17, 1, 1, dark_red))
@@ -411,6 +443,8 @@ if __name__ == "__main__":
     test_small_symbol_on_the_screen_is_ignored()
     test_scattered_cells_of_album_art_are_ignored()
     test_scattered_shades_of_one_hue_count_together()
+    test_muted_colour_counts_in_a_grey_cover_only()
+    test_tint_of_a_grey_is_no_accent()
     test_one_odd_cell_does_not_decide_the_shade()
     test_strong_hue_is_not_lost_to_a_weaker_accent()
     test_album_art_has_one_dark_colour_at_most()
