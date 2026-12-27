@@ -180,6 +180,32 @@ def test_merging_shafts_get_brighter_but_not_muddy():
     print("  ✓ test_merging_shafts_get_brighter_but_not_muddy")
 
 
+def test_glitter():
+    """반짝임: 0이면 그대로, 켜면 빛이 있는 곳에서만 반짝이고 전체 밝기는 비슷함."""
+    np.random.seed(3)
+    p = FlowPalette(n_colors=5)
+    for blob in p.blobs:
+        blob.color_current = np.array((40, 90, 160), dtype=np.float32)
+    ct = np.linspace(0, 1, 75, endpoint=False)
+    plain, glittering = [], []
+    for _ in _run(p, 60):
+        before = render_flowing(ct, p, bass=0.0, brightness=1.0, min_brightness=1.0)
+        after = render_flowing(ct, p, bass=0.0, brightness=1.0, min_brightness=1.0, glitter=0.5)
+        assert np.array_equal(before, render_flowing(ct, p, 0.0, 1.0, min_brightness=1.0, glitter=0.0))
+        assert after.max() <= 255
+        assert after[before.max(axis=1) < 5].max(initial=0) < 12
+        plain.append(before)
+        glittering.append(after)
+    plain, glittering = np.array(plain), np.array(glittering)
+    assert 0.85 < glittering.mean() / plain.mean() < 1.15
+    steps = [np.abs(np.diff(levels.max(axis=2), axis=0)).max() for levels in (plain, glittering)]
+    assert steps[1] > 2 * steps[0]
+    flash = np.unravel_index((glittering - plain).min(axis=2).argmax(), plain.shape[:2])
+    assert np.ptp(glittering[flash]) / glittering[flash].max() < 0.9 * np.ptp(plain[flash]) / plain[flash].max()   # whiter
+
+    print("  ✓ test_glitter")
+
+
 def test_tick_bass_speed_boost():
     """bass가 회전 속도를 증가시키는지 확인."""
     p1 = FlowPalette(n_colors=1)
@@ -418,6 +444,7 @@ if __name__ == "__main__":
     test_hidden_colours_come_back()
     test_shafts_appear_and_vanish_smoothly()
     test_merging_shafts_get_brighter_but_not_muddy()
+    test_glitter()
     test_tick_bass_speed_boost()
     test_render_basic()
     test_render_bass_modulation()

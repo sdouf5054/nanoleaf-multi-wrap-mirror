@@ -310,6 +310,14 @@ class TestFlowingPalette(EngineLoopTest):
                 self.assertLess(np.abs(colors - (220, 40, 40)).max(axis=1).min(), 3)
 
 
+    def test_glitter_setting_is_used_with_and_without_sound(self):
+        for params in ({"color_effect": "flowing"}, {"audio_enabled": True, "audio_mode": "flowing"}):
+            with self.subTest(**params), mock.patch.object(
+                    unified_engine, "render_flowing", wraps=unified_engine.render_flowing) as render:
+                self.make_engine(flowing_glitter=0.7, **params)
+                self.run_loop(1)
+                self.assertEqual(render.call_args.kwargs["glitter"], 0.7)
+
     def use_album_art(self, frame, cover):
         provider = mock.Mock(**{"get_frame.return_value": frame, "get_cover.return_value": cover})
         for name, value in (("HAS_MEDIA_SESSION", True), ("MediaFrameProvider", mock.Mock(return_value=provider))):

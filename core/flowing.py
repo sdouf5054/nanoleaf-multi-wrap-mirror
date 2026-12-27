@@ -2,6 +2,7 @@
 
 Like sunlight through a curtain: every colour has two shafts, and one grows while the other fades.
 They move in both directions, and a new one starts where it is darkest.
+With glitter, single points flash up inside them, like sun on water.
 
 FlowPalette(n_colors)
     update_from_screen(pixels, artwork_shape)   extract a new palette and start the crossfade
@@ -36,6 +37,15 @@ SHAFT_LIFE = (0.77, 1.43)      # perimeters at base_speed, 7-13 s at the default
 SHAFT_WIDTH = (0.8, 1.6)       # relative to the width of the colour; wider is brighter but hides colours for longer
 SHAFT_CONTRAST = 3             # 1 would mix the colours of merging shafts evenly, which looks muddy
 SHAFT_MERGED_LEVEL = 1.15      # limit of the light where shafts merge, 1 is the middle of a single shaft
+
+# Glints; the last three are for glitter = 1
+GLINT_COUNT = 14
+GLINT_LIFE = (0.5, 1.3)        # seconds
+GLINT_HEIGHT = (0.4, 1.0)
+GLINT_WIDTH = 0.018            # share of the perimeter, 0.8 LEDs of a wrap with 45
+GLITTER_DIM = 0.4              # taken from the light between the glints, so that bright colours have room to flash
+GLITTER_GAIN = 1.2             # relative to the light at that place
+GLITTER_WHITE = 0.7            # white added, relative to the brightest channel at that place
 
 _GRID = np.arange(100) / 100    # positions to look for the darkest place
 
@@ -81,6 +91,10 @@ class FlowPalette:
 
         self._init_default_blobs()
         self._init_shafts()
+        self.glint_age = np.random.uniform(0.0, 1.0, GLINT_COUNT)       # 0-1, brightest at 0.5
+        self.glint_position = np.random.uniform(0.0, 1.0, GLINT_COUNT)
+        self.glint_life = np.random.uniform(*GLINT_LIFE, GLINT_COUNT)
+        self.glint_height = np.random.uniform(*GLINT_HEIGHT, GLINT_COUNT)
 
     def _init_default_blobs(self):
         self.blobs = []
@@ -114,6 +128,13 @@ class FlowPalette:
         width = self.shaft_width * np.array([[blob.width] for blob in self.blobs])
         growth = np.sin(np.pi * self.shaft_age) ** 2    # both shafts of a colour add up to 1
         return (np.exp(-delta ** 2 / (2.0 * width ** 2)) * growth).sum(axis=2)
+
+    def glints(self, positions):
+        """positions: (n,) 0-1. Return (n,) 0-1."""
+        delta = np.asarray(positions)[:, None] - self.glint_position
+        delta -= np.round(delta)
+        height = np.sin(np.pi * self.glint_age) ** 2 * self.glint_height
+        return np.minimum((np.exp(-delta ** 2 / (2.0 * GLINT_WIDTH ** 2)) * height).sum(axis=1), 1.0)
 
     def update_from_screen(self, pixels, artwork_shape=None):
         """pixels: (n, 3) RGB 0-255 of the whole picture; averages per LED have lost its small areas.
@@ -163,13 +184,28 @@ class FlowPalette:
             # Reaches that place when it is brightest
             self.shaft_position[shaft] = (darkest - self.shaft_speed[shaft] * self.shaft_life[shaft[0]] * 0.5) % 1.0
 
+        self.glint_age += dt / self.glint_life
+        for i in np.flatnonzero(self.glint_age >= 1.0):
+            self.glint_age[i] %= 1.0
+            self.glint_position[i] = np.random.uniform()
+            self.glint_life[i] = np.random.uniform(*GLINT_LIFE)
+            self.glint_height[i] = np.random.uniform(*GLINT_HEIGHT)
+
         for blob in self.blobs:
             blob.hsv_drift_phase += dt * 1.5
 
 
+def _limit(rgb):
+    """Scaling all channels of an LED keeps the hue."""
+    return rgb * (255.0 / np.maximum(rgb.max(axis=1, keepdims=True), 255.0))
+
+
 def render_flowing(clockwise_t, palette, bass, brightness, mid=0.0,
-                   min_brightness=0.05):
-    """clockwise_t: LED positions 0-1. min_brightness is the level at bass = 0, limited to 0.02 or more."""
+                   min_brightness=0.05, glitter=0.0):
+    """clockwise_t: LED positions 0-1. min_brightness is the level at bass = 0, limited to 0.02 or more.
+
+    glitter: 0-1, strength of the glints
+    """
     colors = np.zeros((len(palette.blobs), 3))
     for i, blob in enumerate(palette.blobs):
         # color_current stays unshifted so that the crossfade still ends on its target
@@ -191,10 +227,11 @@ def render_flowing(clockwise_t, palette, bass, brightness, mid=0.0,
     bass_mod = bass_floor + bass * FLOW_BASS_BRIGHT_RANGE
     rgb *= bass_mod * brightness
 
-    # Scaling all channels keeps the hue
-    max_per_led = rgb.max(axis=1, keepdims=True)
-    scale = np.where(max_per_led > 255, 255.0 / max_per_led, 1.0)
-    rgb *= scale
+    rgb = _limit(rgb)
+    if glitter > 0:
+        glints = glitter * palette.glints(clockwise_t)[:, None]
+        white = GLITTER_WHITE * rgb.max(axis=1, keepdims=True)
+        rgb = _limit(rgb * (1.0 - GLITTER_DIM * glitter) + glints * (GLITTER_GAIN * rgb + white))
 
     np.clip(rgb, 0, 255, out=rgb)
     return rgb.astype(np.float32)

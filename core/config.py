@@ -74,6 +74,7 @@ DEFAULT_CONFIG = {
         "media_source_override": "auto",
         "flowing_interval": 30,
         "flowing_speed": 50,
+        "flowing_glitter": 0,
     },
     "audio_pulse": {
         "min_brightness": 50,

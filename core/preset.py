@@ -33,6 +33,7 @@ PRESET_FIELDS = {
     "wave_speed",              # int 0-100
     "flowing_interval",        # int 10-100, in 0.1 s
     "flowing_speed",           # int 0-100
+    "flowing_glitter",         # int 0-100
 
     "rainbow",                 # bool
     "base_color",              # [R, G, B] 0-255
@@ -52,6 +53,9 @@ PRESET_FIELDS = {
 
     "media_source_override",   # "auto", "media", "mirror"
 }
+
+# Missing in presets of version 1.1.1 and older
+_NEW_FIELDS = {"flowing_glitter": 0}
 
 _FLOAT_TOLERANCE = 0.001
 
@@ -95,6 +99,7 @@ def load_preset(name):
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
+        data = {**_NEW_FIELDS, **data}
         return {k: v for k, v in data.items() if k in PRESET_FIELDS}
     except (json.JSONDecodeError, OSError):
         return None

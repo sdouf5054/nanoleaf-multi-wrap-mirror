@@ -135,9 +135,12 @@ class DisplayMirrorSection(QWidget):
         flow.setSpacing(8)
         self.slider_flow_interval = SliderRow("갱신 주기", 1, 10, 3, "{:.1f}초", scale=10)
         self.slider_flow_speed = SliderRow("흐름 속도", 0, 100, 50)
+        self.slider_flow_glitter = SliderRow("반짝임", 0, 100, 0)
+        self.slider_flow_glitter.setToolTip("물에 비친 햇빛처럼 빛줄기 안에서 작은 점들이 반짝입니다.\n0이면 반짝이지 않습니다.")
         self.flow_palette = FlowPalettePreview()
         flow.addWidget(self.slider_flow_interval)
         flow.addWidget(self.slider_flow_speed)
+        flow.addWidget(self.slider_flow_glitter)
         flow.addWidget(form_row("현재 팔레트", self.flow_palette, stretch=True))
         card.body.addWidget(self._flow_box)
 
@@ -156,7 +159,8 @@ class DisplayMirrorSection(QWidget):
         self.slider_smoothing = SliderRow("스무딩", 0, 95, 50)
         sampling.addWidget(self.slider_smoothing)
         card.body.addWidget(self._sampling_box)
-        for row in (self.slider_flow_interval, self.slider_flow_speed, self.slider_smoothing):
+        for row in (self.slider_flow_interval, self.slider_flow_speed, self.slider_flow_glitter,
+                    self.slider_smoothing):
             row.valueChanged.connect(lambda _value: self.params_changed.emit())
 
         self.btn_advanced = button("▸ 고급 설정", "link", self._toggle_advanced)
@@ -299,6 +303,7 @@ class DisplayMirrorSection(QWidget):
             "ignore_black_bars": self.toggle_black_bars.switch.isChecked(),
             "flowing_interval": self.slider_flow_interval.value(),
             "flowing_speed": 0.02 + self.slider_flow_speed.value() / 100.0 * 0.18,
+            "flowing_glitter": self.slider_flow_glitter.value() / 100.0,
             **self.effects.engine_params(),
         }
         if self._media_active:
@@ -319,6 +324,7 @@ class DisplayMirrorSection(QWidget):
             "media_source_override": self.combo_media_source.currentData(),
             "flowing_interval": self.slider_flow_interval.slider.value(),
             "flowing_speed": self.slider_flow_speed.value(),
+            "flowing_glitter": self.slider_flow_glitter.value(),
         }
 
     def apply_from_preset(self, data):
@@ -339,6 +345,8 @@ class DisplayMirrorSection(QWidget):
             self.slider_flow_interval.set_silently(data["flowing_interval"] / 10)
         if "flowing_speed" in data:
             self.slider_flow_speed.set_silently(data["flowing_speed"])
+        if "flowing_glitter" in data:
+            self.slider_flow_glitter.set_silently(data["flowing_glitter"])
 
     def apply_to_config(self):
         m = self._config.setdefault("mirror", {})
@@ -356,6 +364,7 @@ class DisplayMirrorSection(QWidget):
         m["media_source_override"] = self.combo_media_source.currentData()
         m["flowing_interval"] = self.slider_flow_interval.slider.value()      # in 0.1 s
         m["flowing_speed"] = self.slider_flow_speed.value()
+        m["flowing_glitter"] = self.slider_flow_glitter.value()
 
     def load_from_config(self):
         m = self._config.get("mirror", {})
@@ -389,3 +398,4 @@ class DisplayMirrorSection(QWidget):
         self._show_source_choice()
         self.slider_flow_interval.set_silently(m.get("flowing_interval", old.get("flowing_interval", 30)) / 10)
         self.slider_flow_speed.set_silently(m.get("flowing_speed", old.get("flowing_speed", 50)))
+        self.slider_flow_glitter.set_silently(m.get("flowing_glitter", 0))

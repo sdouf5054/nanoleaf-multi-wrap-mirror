@@ -43,6 +43,7 @@ class EngineParams:
 
     flowing_interval: float = 3.0     # seconds between palette updates
     flowing_speed: float = 0.08       # perimeters per second
+    flowing_glitter: float = 0.0      # 0-1
 
     media_source_override: str = "auto"  # "auto" | "media" | "mirror"
     media_decision_toggle_count: int = 0  # every change flips the automatic decision

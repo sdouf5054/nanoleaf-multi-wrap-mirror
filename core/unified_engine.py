@@ -822,6 +822,7 @@ class UnifiedEngine(BaseEngine):
             brightness=ep.master_brightness,
             mid=0.0,
             min_brightness=1.0,
+            glitter=ep.flowing_glitter,
         )
 
         leds_out = raw_rgb.copy()
@@ -1066,7 +1067,7 @@ class UnifiedEngine(BaseEngine):
             raw_rgb = render_flowing(
                 self._clockwise_t, self._flow_palette,
                 bass, ep.master_brightness, mid=mid,
-                min_brightness=ep.min_brightness,
+                min_brightness=ep.min_brightness, glitter=ep.flowing_glitter,
             )
             self._flow_palette_colors = [
                 blob.color_current.tolist() for blob in self._flow_palette.blobs

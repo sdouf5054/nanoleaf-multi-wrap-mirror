@@ -5,6 +5,7 @@ QT_QPA_PLATFORM=offscreen 환경에서 실행.
 """
 
 import copy
+import tempfile
 import unittest
 import sys
 import os
@@ -300,6 +301,35 @@ class TestLightingPage(unittest.TestCase):
         section.apply_to_config()
         self.assertFalse(self.config["mirror"]["ignore_black_bars"])
         self.assertNotIn("ignore_black_bars", section.collect_for_preset())
+
+    def test_glitter_reaches_the_engine_the_config_and_presets(self):
+        section = self.tab.section_mirror
+        changes = mock.Mock()
+        section.params_changed.connect(changes)
+        self.assertEqual(self.tab.build_engine_params().flowing_glitter, 0)
+        section.slider_flow_glitter.slider.setValue(40)
+        changes.assert_called_once()
+        self.assertEqual(self.tab.build_engine_params().flowing_glitter, 0.4)
+        preset = section.collect_for_preset()
+        section.apply_to_config()
+        section.slider_flow_glitter.slider.setValue(0)
+        section.load_from_config()
+        self.assertEqual(section.slider_flow_glitter.value(), 40)
+        section.slider_flow_glitter.slider.setValue(0)
+        section.apply_from_preset(preset)
+        self.assertEqual(section.slider_flow_glitter.value(), 40)
+
+    def test_older_preset_turns_glitter_off_and_is_not_shown_as_changed(self):
+        from core import preset
+        data = preset.collect_preset_data(self.tab)
+        del data["flowing_glitter"]
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(preset, "_presets_dir", return_value=folder):
+            preset.save_preset("old", data)
+            loaded = preset.load_preset("old")
+        self.tab.section_mirror.slider_flow_glitter.slider.setValue(40)
+        self.tab._apply_preset(loaded)
+        self.assertEqual(self.tab.section_mirror.slider_flow_glitter.value(), 0)
+        self.assertFalse(preset.preset_differs(preset.collect_preset_data(self.tab), loaded))
 
     def test_leaving_flowing_changes_both_sections(self):
         self.tab.set_audio_mode("wave")
