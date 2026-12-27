@@ -5,6 +5,7 @@ AudioEngine(device_name, block_size, n_bands, sensitivity, smoothing)
     running: True between a successful start() and stop()
     device_changed(): True when a new AudioEngine should replace this one
     get_band_energies(), get_spectrum(), get_raw_fft()
+GainControl(n_bands).normalize(levels, seconds): levels relative to the recent peak of each band
 list_loopback_devices() -> [(index, name, sample rate, channels)], Windows only
 HAS_AUDIO: False if this system has no usable sound source
 
@@ -38,12 +39,22 @@ BAND_MID = (250, 2000)
 BAND_HIGH = (2000, 16000)
 
 DEFAULT_BLOCK_SIZE = 2048      # samples; 23 Hz per FFT bin at 48 kHz
+HOP_SIZE = 512                 # samples between two analyses, which overlap; 11 ms at 48 kHz
 DEFAULT_SAMPLE_RATE = 48000
 DEFAULT_N_BANDS = 16
 FREQ_MIN = 20                  # Hz
 FREQ_MAX = 16000               # Hz
-ENERGY_SMOOTHING = 0.15        # EMA weight of the previous value
-SILENCE_TIMEOUT = 0.3          # seconds; blocks arrive every 43 ms at 48 kHz
+SMOOTHING_PERIOD = 0.0215      # seconds that the smoothing refers to; twice as much delays the LEDs by 9 ms
+ENERGY_SMOOTHING = 0.15        # EMA weight of the previous value, per SMOOTHING_PERIOD
+SILENCE_TIMEOUT = 0.3          # seconds; sound arrives every 11 ms at 48 kHz
+GAIN_PERIOD = 0.043            # seconds that GAIN_ATTACK and GAIN_RELEASE refer to
+GAIN_ATTACK = 0.3              # share of the way to a louder level, per GAIN_PERIOD
+GAIN_RELEASE = 0.002           # per GAIN_PERIOD; about 15 s to half the level
+GAIN_FLOOR = 0.1               # FFT magnitude; noise at -80 dB has 0.003
+GAIN_QUIET = 0.7               # share of the peak that music reaches again and again
+GAIN_QUIET_TIME = 3.0          # seconds
+GAIN_TAIL = 0.3                # seconds; the last loud beat fades and says nothing about the quiet part
+GAIN_PAUSE = 1.0               # seconds; longer than the gap between two beats
 DEVICE_CHECK_INTERVAL = 1.0    # seconds
 DEVICE_RETRY_INTERVAL = 5.0    # seconds; each attempt stops the LEDs for about 0.1 s
 
@@ -114,6 +125,37 @@ def _build_log_bands(n_bands, freq_min, freq_max, fft_freqs):
             band_bins.append((closest, closest + 1))
 
     return band_bins
+
+
+class GainControl:
+    def __init__(self, n_bands):
+        self._peaks = np.full(n_bands, GAIN_FLOOR)
+        self._quiet_time = 0.0
+        self._quiet_max = 0.0      # relative to _peaks
+        self._silent_time = 0.0
+
+    def normalize(self, levels, seconds):
+        """levels: (n_bands,) FFT magnitudes. seconds: since the last call. Returns about 0-1, more at a sudden rise."""
+        peaks = self._peaks
+        periods = seconds / GAIN_PERIOD
+        attack = 1.0 - (1.0 - GAIN_ATTACK) ** periods
+        release = 1.0 - (1.0 - GAIN_RELEASE) ** periods
+        peaks += np.where(levels > peaks, (levels - peaks) * attack, -peaks * release)
+        np.maximum(peaks, GAIN_FLOOR, out=peaks)
+
+        loudest = (levels / peaks).max()
+        self._silent_time = 0.0 if levels.max() >= GAIN_FLOOR else self._silent_time + seconds
+        if loudest >= GAIN_QUIET or self._silent_time > GAIN_PAUSE:      # a pause says nothing about the volume
+            self._quiet_time = self._quiet_max = 0.0
+        else:
+            self._quiet_time += seconds
+            if self._quiet_time > GAIN_TAIL:
+                self._quiet_max = max(self._quiet_max, loudest)
+            if self._quiet_time >= GAIN_QUIET_TIME:
+                # One factor for all bands, so that a missing instrument is not replaced by noise
+                np.maximum(peaks * self._quiet_max, GAIN_FLOOR, out=peaks)
+                self._quiet_time = self._quiet_max = 0.0
+        return levels / peaks
 
 
 class _LoopbackSource:
@@ -213,7 +255,7 @@ class AudioEngine:
         self.high_sensitivity = sensitivity
 
         self._lock = threading.Lock()
-        self._source = _create_source(device_name, block_size, self._process_block)
+        self._source = _create_source(device_name, HOP_SIZE, self._process_block)
         self._sample_rate = self._source.sample_rate
 
         self._fft_freqs = np.fft.rfftfreq(block_size, 1.0 / self._sample_rate)
@@ -225,6 +267,7 @@ class AudioEngine:
         self._band_bins = _build_log_bands(n_bands, FREQ_MIN, FREQ_MAX, self._fft_freqs)
 
         self._window = np.hanning(block_size).astype(np.float32)
+        self._recent = np.zeros(block_size, dtype=np.float32)
 
         self._bass = 0.0
         self._mid = 0.0
@@ -234,11 +277,8 @@ class AudioEngine:
 
         self._raw_fft = np.zeros(block_size // 2 + 1, dtype=np.float64)
 
-        self._agc_3band = np.full(3, 0.01, dtype=np.float64)
-        self._agc_nband = np.full(n_bands, 0.01, dtype=np.float64)
-        self._agc_attack = 0.3
-        self._agc_release = 0.002
-        self._agc_floor = 0.005
+        self._gain_3band = GainControl(3)
+        self._gain_nband = GainControl(n_bands)
 
         self._running = False
         self._last_block_time = 0.0
@@ -313,15 +353,14 @@ class AudioEngine:
             return self._raw_fft.copy()
 
     def _process_block(self, audio):
-        """Called on the thread of the sound source."""
+        """audio: new samples, any number. Called on the thread of the sound source."""
         try:
-            if len(audio) > self.block_size:
-                audio = audio[:self.block_size]
+            seconds = len(audio) / self._sample_rate
+            if time.monotonic() - self._last_block_time > SILENCE_TIMEOUT:
+                self._recent[:] = 0.0      # sound from before a pause
+            self._recent = np.concatenate((self._recent, audio))[-self.block_size:]
 
-            if len(audio) == len(self._window):
-                audio = audio * self._window
-
-            spectrum = np.abs(np.fft.rfft(audio))
+            spectrum = np.abs(np.fft.rfft(self._recent * self._window))
             spec_len = len(spectrum)
 
             bm = self._bass_mask[:spec_len]
@@ -334,15 +373,7 @@ class AudioEngine:
                 float(np.sqrt(np.mean(spectrum[hm] ** 2))) if hm.any() else 0.0,
             ])
 
-            atk, rel, flr = self._agc_attack, self._agc_release, self._agc_floor
-            for i in range(3):
-                if raw_3[i] > self._agc_3band[i]:
-                    self._agc_3band[i] += (raw_3[i] - self._agc_3band[i]) * atk
-                else:
-                    self._agc_3band[i] *= (1.0 - rel)
-                    self._agc_3band[i] = max(self._agc_3band[i], flr)
-
-            norm_3 = raw_3 / self._agc_3band
+            norm_3 = self._gain_3band.normalize(raw_3, seconds)
 
             sens = np.array([self.bass_sensitivity, self.mid_sensitivity,
                              self.high_sensitivity])
@@ -354,14 +385,7 @@ class AudioEngine:
                     band_data = spectrum[lo:hi]
                     raw_n[i] = float(np.sqrt(np.mean(band_data ** 2)))
 
-            for i in range(self.n_bands):
-                if raw_n[i] > self._agc_nband[i]:
-                    self._agc_nband[i] += (raw_n[i] - self._agc_nband[i]) * atk
-                else:
-                    self._agc_nband[i] *= (1.0 - rel)
-                    self._agc_nband[i] = max(self._agc_nband[i], flr)
-
-            norm_n = raw_n / self._agc_nband
+            norm_n = self._gain_nband.normalize(raw_n, seconds)
 
             third = self.n_bands // 3
             band_sens = np.ones(self.n_bands, dtype=np.float64)
@@ -371,7 +395,8 @@ class AudioEngine:
 
             val_n = np.minimum(1.0, (norm_n * band_sens) ** 1.5)
 
-            s = self.smoothing
+            # Keeps the mean delay of the smoothing the same for every hop size
+            s = self.smoothing / (self.smoothing + (1 - self.smoothing) * seconds / SMOOTHING_PERIOD)
             with self._lock:
                 self._last_block_time = time.monotonic()
                 self._bass = self._bass * s + float(val_3[0]) * (1 - s)

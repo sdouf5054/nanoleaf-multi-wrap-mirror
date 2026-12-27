@@ -22,7 +22,7 @@ import numpy as np
 from core.base_engine import BaseEngine
 from core.black_bars import BlackBars
 from core.color_correction import ColorCorrection
-from core.audio_engine import AudioEngine as AudioCapture, _build_log_bands
+from core.audio_engine import AudioEngine as AudioCapture, GainControl, _build_log_bands
 from core.constants import HW_ERRORS
 from core.engine_utils import (
     N_ZONES_PER_LED,
@@ -104,7 +104,7 @@ class UnifiedEngine(BaseEngine):
         self._smooth_spectrum = None
 
         self._bd_band_bins = None
-        self._bd_agc = None
+        self._bd_gain = None
         self._bd_smooth = None
 
         self._per_led_colors = None
@@ -323,7 +323,7 @@ class UnifiedEngine(BaseEngine):
             BASS_DETAIL_N_BANDS, BASS_DETAIL_FREQ_MIN,
             BASS_DETAIL_FREQ_MAX, fft_freqs
         )
-        self._bd_agc = np.full(BASS_DETAIL_N_BANDS, 0.01, dtype=np.float64)
+        self._bd_gain = GainControl(BASS_DETAIL_N_BANDS)
         self._bd_smooth = np.zeros(BASS_DETAIL_N_BANDS, dtype=np.float64)
         self._rebuild_base_colors_for_audio(ep)
 
@@ -1027,7 +1027,8 @@ class UnifiedEngine(BaseEngine):
         elif audio_mode == AUDIO_BASS_DETAIL:
             bd_spec = self._process_bass_detail(self._audio_engine,
                                                  0.15 + ep.attack * 0.70,
-                                                 0.25 - ep.release * 0.245, ep)
+                                                 0.25 - ep.release * 0.245, ep,
+                                                 frame_interval)
             return vectorized_render_spectrum(
                 frame_base_colors, self._led_band_indices,
                 bd_spec, ep.min_brightness, ep.master_brightness,
@@ -1134,7 +1135,7 @@ class UnifiedEngine(BaseEngine):
         grb_data = leds_to_grb(leds_out)
         return raw_rgb, grb_data
 
-    def _process_bass_detail(self, eng, atk_rate, rel_rate, ep):
+    def _process_bass_detail(self, eng, atk_rate, rel_rate, ep, frame_interval):
         raw_fft = eng.get_raw_fft()
         spec_len = len(raw_fft)
         n = BASS_DETAIL_N_BANDS
@@ -1145,15 +1146,7 @@ class UnifiedEngine(BaseEngine):
                 band_data = raw_fft[lo:hi]
                 raw_vals[i] = float(np.sqrt(np.mean(band_data ** 2)))
 
-        agc_atk, agc_rel, agc_floor = 0.3, 0.002, 0.005
-        for i in range(n):
-            if raw_vals[i] > self._bd_agc[i]:
-                self._bd_agc[i] += (raw_vals[i] - self._bd_agc[i]) * agc_atk
-            else:
-                self._bd_agc[i] *= (1.0 - agc_rel)
-                self._bd_agc[i] = max(self._bd_agc[i], agc_floor)
-
-        normalized = raw_vals / self._bd_agc
+        normalized = self._bd_gain.normalize(raw_vals, frame_interval)
         val = np.minimum(1.0, (normalized * ep.bass_sensitivity) ** 1.5)
 
         for i in range(n):

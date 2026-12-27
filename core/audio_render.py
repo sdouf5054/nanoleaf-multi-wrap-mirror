@@ -204,11 +204,13 @@ def vectorized_render_wave(base_colors, led_norm_y, pulses,
 
     intensity *= audio_brightness
     leds = base_colors * intensity[:, np.newaxis]
+    # Scaling all channels keeps the hue
+    leds *= 255.0 / np.maximum(leds.max(axis=1, keepdims=True), 255.0)
 
     return leds.astype(np.float32)
 
 
-DYN_ONSET_DELTA_BASE = 0.012
+DYN_ONSET_DELTA_BASE = 0.15    # bass rise per frame; on 18 songs at 35 fps, lower adds false ripples, higher misses beats
 DYN_ONSET_BASS_MIN = 0.12
 DYN_REFRACTORY = 0.10
 DYN_COOLDOWN = 0.03
