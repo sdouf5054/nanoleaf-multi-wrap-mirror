@@ -21,6 +21,11 @@ _MIN_SHARE = 0.01       # of the pixels, 20 cells of a 64x32 frame
 _SHARE_EXPONENT = 0.35  # 1 would rank by area alone; a face with 5 % of the area then loses to shades of red
 _CHROMA_WEIGHT = 3.0    # the chroma of vivid colours is 0.2-0.3
 
+# Dark colours of album art, max(R, G, B); compared on 195 covers with a simulated strip
+_DARK_LEVEL = 60        # looks switched off on the strip; a second such colour left half of the LEDs unlit
+_DIM_LEVEL = 90         # not worth a second slot, e.g. the navy that YouTube adds beside a cover
+_SPARE_MIN_SHARE = 0.003        # of the pixels, for the colours that take such a slot instead
+
 # Accents of album art: hues that the palette lacks, such as a small symbol or the pink of several
 # scattered things; compared on 191 covers as frames of 64x32
 _ACCENT_MAX = 2
@@ -49,7 +54,8 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
         pixels: (n, 3)
         prev_colors: (n_colors, 3) result of the previous call, or None; only decides the order
         artwork_shape: (rows, cols) if the pixels are album art, where up to two hues count as well
-            that are small or scattered; None for the screen, where such patches come and go
+            that are small or scattered, and dark colours get one slot at most if there are others;
+            None for the screen, where small patches come and go
 
     Returns:
         colors: (n_colors, 3) float32, largest area first or in the order of prev_colors;
@@ -70,7 +76,7 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
     if len(valid) == 0:
         return np.zeros((n_colors, 3), dtype=np.float32), np.zeros(n_colors, dtype=np.float32)
 
-    ranking = _rank_colors(*_group_similar(valid), n_colors)
+    ranking = _rank_colors(*_group_similar(valid), n_colors, artwork_shape is not None)
     colors, ratios = _first_colors(*ranking, n_colors)
 
     accents = []
@@ -111,30 +117,44 @@ def _group_similar(pixels):
     return sums / counts[:, None], counts / len(pixels)
 
 
-def _rank_colors(rgb, shares, n_colors):
-    """Return (rgb, shares, distances, picks); picks: up to n_colors indices, the most important first.
+def _rank_colors(rgb, shares, n_colors, artwork):
+    """Return (rgb, shares, distances, repeatable, picks).
 
     rgb: (n, 3), shares: (n,) with the sum 1
+    repeatable: (n,) bool, False for colours that should not fill spare slots
+    picks: up to n_colors indices, the most important first
     """
     lab = _to_oklab(rgb)
     distances = np.linalg.norm(lab[:, None] - lab[None], axis=2)
     same_shade = (distances < _SAME_SHADE).astype(np.float64)   # bool is several times slower with @
     vividness = 1.0 + _CHROMA_WEIGHT * np.hypot(lab[:, 1], lab[:, 2])
 
+    level = rgb.max(axis=1)
+    lit = level >= _DARK_LEVEL
+    if not artwork or shares[lit].sum() < _SPARE_MIN_SHARE:
+        lit[:] = True       # the screen, or a black cover without any other colour
+
     picks = [int((same_shade @ shares).argmax())]
     while len(picks) < n_colors:
         to_picks = distances[:, picks].min(axis=1)
         free = to_picks >= _MIN_DISTANCE
+        if not lit[picks].all():
+            free &= lit
         area = same_shade @ (shares * free)
-        score = area ** _SHARE_EXPONENT * vividness * to_picks * (free & (area >= _MIN_SHARE))
+        appeal = area ** _SHARE_EXPONENT * vividness * to_picks * free
+        score = appeal * (area >= _MIN_SHARE)
+        if artwork and score.max() <= 0:
+            areas = np.bincount(distances[:, picks].argmin(axis=1), shares, minlength=len(picks))
+            if level[picks[areas.argmax()]] < _DIM_LEVEL:
+                score = appeal * (lit & (area >= _SPARE_MIN_SHARE))
         best = int(score.argmax())
         if score[best] <= 0:
             break
         picks.append(best)
-    return rgb, shares, distances, picks
+    return rgb, shares, distances, lit, picks
 
 
-def _first_colors(rgb, shares, distances, picks, n_colors):
+def _first_colors(rgb, shares, distances, repeatable, picks, n_colors):
     """Return (colors, ratios), n_colors each, from the first picks of _rank_colors()."""
     picks = picks[:n_colors]
     nearest = distances[:, picks].argmin(axis=1)
@@ -145,8 +165,9 @@ def _first_colors(rgb, shares, distances, picks, n_colors):
     ])
 
     repeats = np.ones(len(picks), dtype=np.int32)
+    candidates = repeatable[picks] if repeatable[picks].any() else np.ones(len(picks), dtype=bool)
     while repeats.sum() < n_colors:
-        repeats[(ratios / (repeats + 1)).argmax()] += 1
+        repeats[(ratios * candidates / (repeats + 1)).argmax()] += 1
     return np.repeat(colors, repeats, axis=0), np.repeat(ratios / repeats, repeats)
 
 

@@ -279,6 +279,50 @@ def test_strong_hue_is_not_lost_to_a_weaker_accent():
     assert _nearest(colors, blue) < 10, colors.astype(int).tolist()
 
 
+def _blocks(*colors_and_cells, background):
+    """A frame of 64x32 in one colour, with rows of the other colours from the top."""
+    frame = np.tile(np.float32(background), (2048, 1))
+    start = 0
+    for color, cells in colors_and_cells:
+        frame[start:start + cells] = color
+        start += cells
+    return frame
+
+
+def test_album_art_has_one_dark_colour_at_most():
+    cover = _blocks(((60, 90, 200), 300), ((50, 14, 16), 500), ((150, 155, 165), 100), ((235, 200, 110), 100),
+                    background=(18, 20, 24))
+    screen, _ = extract_dominant_colors(cover, n_colors=5)
+    artwork, _ = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert (screen.max(axis=1) < 60).sum() == 2
+    assert (artwork.max(axis=1) < 60).sum() == 1
+
+
+def test_small_light_replaces_a_second_dim_colour():
+    navy, light = (15, 21, 85), (135, 205, 239)
+    cover = _blocks(((31, 60, 219), 300), ((12, 8, 27), 400), ((36, 21, 150), 100), (light, 12), background=navy)
+    screen, _ = extract_dominant_colors(cover, n_colors=5)
+    artwork, _ = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert (np.abs(screen - navy).max(axis=1) < 5).sum() == 2
+    assert (np.abs(artwork - navy).max(axis=1) < 5).sum() == 1
+    assert _nearest(artwork, light) < 5
+
+
+def test_bright_colour_of_album_art_may_repeat():
+    pink = (232, 34, 120)
+    cover = _blocks(((100, 180, 230), 60), ((150, 125, 190), 12), background=pink)
+    colors, _ = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert (np.abs(colors - pink).max(axis=1) < 5).sum() == 4
+
+
+def test_black_album_art_stays_dark():
+    cover = _blocks(((46, 46, 46), 60), background=(20, 21, 22))
+    colors, ratios = extract_dominant_colors(cover, n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, (46, 46, 46)) < 2
+    assert colors.max() < 50
+    assert abs(ratios.sum() - 1.0) < 0.001
+
+
 def test_album_art_without_a_new_hue_keeps_its_palette():
     pixels = _picture(_CAT_PICTURE)[:2048]
     screen, _ = extract_dominant_colors(pixels, n_colors=5)
@@ -369,6 +413,10 @@ if __name__ == "__main__":
     test_scattered_shades_of_one_hue_count_together()
     test_one_odd_cell_does_not_decide_the_shade()
     test_strong_hue_is_not_lost_to_a_weaker_accent()
+    test_album_art_has_one_dark_colour_at_most()
+    test_small_light_replaces_a_second_dim_colour()
+    test_bright_colour_of_album_art_may_repeat()
+    test_black_album_art_stays_dark()
     test_album_art_without_a_new_hue_keeps_its_palette()
     test_match_to_previous()
     test_frame_simulation()
