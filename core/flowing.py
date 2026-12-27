@@ -1,7 +1,7 @@
 """Flowing effect: dominant screen colours rotate clockwise around the monitor.
 
 FlowPalette(n_colors)
-    update_from_screen(pixels)   extract a new palette and start the crossfade
+    update_from_screen(pixels, artwork_shape)   extract a new palette and start the crossfade
     tick(dt, bass, mid, high, base_speed)
 render_flowing(clockwise_t, palette, ...) -> (n_leds, 3) float32 RGB 0-255
 
@@ -82,8 +82,11 @@ class FlowPalette:
             drift = np.random.uniform(0.02, FLOW_HSV_DRIFT_MAX)
             self.blobs.append(FlowBlob(color, phase, speed, width, brightness, drift))
 
-    def update_from_screen(self, pixels):
-        """pixels: (n, 3) RGB 0-255 of the whole picture; averages per LED have lost its small areas."""
+    def update_from_screen(self, pixels, artwork_shape=None):
+        """pixels: (n, 3) RGB 0-255 of the whole picture; averages per LED have lost its small areas.
+
+        artwork_shape: (rows, cols) if the picture is album art, None for the screen
+        """
         if pixels is None or len(pixels) == 0:
             return
 
@@ -92,6 +95,7 @@ class FlowPalette:
             n_colors=self.n_colors,
             black_threshold=15,
             prev_colors=self._prev_colors,
+            artwork_shape=artwork_shape,
         )
 
         for i in range(min(len(self.blobs), self.n_colors)):

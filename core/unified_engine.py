@@ -109,6 +109,7 @@ class UnifiedEngine(BaseEngine):
 
         self._per_led_colors = None
         self._screen_pixels = None      # (n_grid, 3) RGB 0-255, the frame of _per_led_colors
+        self._artwork_shape = None      # (rows, cols) if the last frame was album art, None for the screen
         self._zone_map = None
         self._prev_zone_dominant = None
 
@@ -186,6 +187,7 @@ class UnifiedEngine(BaseEngine):
         return self._capture.grab()
 
     def _grab_frame(self, ep):
+        self._artwork_shape = None
         if ep.use_media_frame and self._media_provider is not None:
             media_frame = self._media_provider.get_frame()
             if media_frame is not None:
@@ -196,6 +198,7 @@ class UnifiedEngine(BaseEngine):
                         self._grab_screen, self._get_audio_energy_total,
                     )
                 if source == "media":
+                    self._artwork_shape = media_frame.shape[:2]
                     return media_frame
         frame = self._grab_screen()
         if frame is None or not ep.ignore_black_bars:
@@ -797,7 +800,7 @@ class UnifiedEngine(BaseEngine):
 
         if (frame.any()
                 and (now - self._mirror_flow_last_update) > ep.flowing_interval):
-            palette.update_from_screen(frame.reshape(-1, 3))
+            palette.update_from_screen(frame.reshape(-1, 3), self._artwork_shape)
             self._mirror_flow_last_update = now
 
         palette.tick(
@@ -1045,7 +1048,7 @@ class UnifiedEngine(BaseEngine):
                 and self._screen_pixels.any()
                 and self._flow_palette is not None
                 and (loop_start - self._flow_last_update) > ep.flowing_interval):
-            self._flow_palette.update_from_screen(self._screen_pixels)
+            self._flow_palette.update_from_screen(self._screen_pixels, self._artwork_shape)
             self._flow_last_update = loop_start
 
         if self._flow_palette is not None:

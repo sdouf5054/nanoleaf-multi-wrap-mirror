@@ -310,6 +310,27 @@ class TestFlowingPalette(EngineLoopTest):
                 self.assertLess(np.abs(colors - (220, 40, 40)).max(axis=1).min(), 3)
 
 
+    def test_tiny_symbol_counts_only_in_album_art(self):
+        frame = np.full((32, 64, 3), (188, 27, 68), np.uint8)
+        frame[2:4, 30:33] = (43, 213, 242)
+        for name, value in (("HAS_MEDIA_SESSION", True), ("MediaFrameProvider", mock.Mock(
+                return_value=mock.Mock(**{"get_frame.return_value": frame})))):
+            patcher = mock.patch.object(unified_engine, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for params, palette in (
+                ({"color_effect": "flowing"}, "_mirror_flow_palette"),
+                ({"audio_enabled": True, "audio_mode": "flowing"}, "_flow_palette")):
+            for source in ("media", "mirror"):
+                with self.subTest(source=source, **params):
+                    self.make_engine(media_color_enabled=True, media_source_override=source, **params)
+                    self.engine._capture.grab = lambda: frame
+                    self.run_loop(8)
+                    colors = np.array([blob.color_current for blob in getattr(self.engine, palette).blobs])
+                    has_cyan = np.abs(colors - (43, 213, 242)).max(axis=1).min() < 3
+                    self.assertEqual(has_cyan, source == "media")
+
+
 class TestSmoothing(EngineLoopTest):
     def brightness_after_a_cut(self, **params):
         """The screen turns from dark to bright. Returns the level of each later frame, 1 = final level."""

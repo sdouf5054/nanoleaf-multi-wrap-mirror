@@ -206,6 +206,47 @@ def test_same_picture_gives_same_palette():
         assert np.array_equal(again, first)
 
 
+def _crimson_cover(cells):
+    """A frame of 64x32 in two shades of crimson, with some white, and the given cells in cyan."""
+    frame = np.full((32, 64, 3), (188, 27, 68), np.float32)
+    frame[:, :14] = frame[:, 50:] = (88, 12, 33)
+    frame[20:24, 25:35] = (240, 225, 222)
+    for cell in cells:
+        frame[cell] = (43, 213, 242)
+    return frame.reshape(-1, 3)
+
+
+_SYMBOL = [(row, col) for row in (2, 3) for col in (30, 31, 32)]
+_CYAN = (43, 213, 242)
+
+
+def test_small_symbol_of_album_art_is_kept():
+    pixels = _crimson_cover(_SYMBOL)
+    colors, ratios = extract_dominant_colors(pixels, n_colors=5, artwork_shape=(32, 64))
+    assert colors.shape == (5, 3)
+    assert abs(ratios.sum() - 1.0) < 0.001
+    for color in (_CYAN, (188, 27, 68), (88, 12, 33), (240, 225, 222)):
+        assert _nearest(colors, color) < 5, f"{color} is missing in {colors.astype(int).tolist()}"
+
+
+def test_small_symbol_on_the_screen_is_ignored():
+    colors, _ = extract_dominant_colors(_crimson_cover(_SYMBOL), n_colors=5)
+    assert _nearest(colors, _CYAN) > 100
+
+
+def test_scattered_cells_of_album_art_are_ignored():
+    scattered = [(2, 5), (6, 40), (12, 20), (17, 55), (25, 10), (29, 45)]
+    colors, _ = extract_dominant_colors(_crimson_cover(scattered), n_colors=5, artwork_shape=(32, 64))
+    assert _nearest(colors, _CYAN) > 100
+
+
+def test_album_art_without_a_new_hue_keeps_its_palette():
+    pixels = _picture(_CAT_PICTURE)[:2048]
+    screen, _ = extract_dominant_colors(pixels, n_colors=5)
+    artwork, _ = extract_dominant_colors(pixels, n_colors=5, artwork_shape=(32, 64))
+    assert np.array_equal(screen, artwork)
+
+
 def test_match_to_previous():
     """greedy matching 직접 검증."""
     centroids = np.array([[0,0,255],[255,0,0],[0,255,0]], dtype=np.float32)
@@ -283,6 +324,10 @@ if __name__ == "__main__":
     test_specks_are_ignored()
     test_spare_colours_repeat_the_largest_areas()
     test_same_picture_gives_same_palette()
+    test_small_symbol_of_album_art_is_kept()
+    test_small_symbol_on_the_screen_is_ignored()
+    test_scattered_cells_of_album_art_are_ignored()
+    test_album_art_without_a_new_hue_keeps_its_palette()
     test_match_to_previous()
     test_frame_simulation()
 

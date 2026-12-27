@@ -21,6 +21,13 @@ _MIN_SHARE = 0.01       # of the pixels, 20 cells of a 64x32 frame
 _SHARE_EXPONENT = 0.35  # 1 would rank by area alone; a face with 5 % of the area then loses to shades of red
 _CHROMA_WEIGHT = 3.0    # the chroma of vivid colours is 0.2-0.3
 
+# Accent of album art, such as a small symbol; compared on 191 covers as frames of 64x32
+_ACCENT_MIN_CELLS = 3
+_ACCENT_MIN_CHROMA = 0.10       # of the most vivid cell
+_ACCENT_EDGE_CHROMA = 0.06      # of the other cells, which are partly mixed with the surroundings
+_ACCENT_HUE_DISTANCE = np.radians(60)
+_NEUTRAL_CHROMA = 0.04          # the hue of greyer palette colours is not noticeable
+
 # https://bottosson.github.io/posts/oklab/
 _RGB_TO_LMS = np.array([[0.4122214708, 0.5363325363, 0.0514459929],
                         [0.2119034982, 0.6806995451, 0.1073969566],
@@ -31,12 +38,14 @@ _LMS_TO_OKLAB = np.array([[0.2104542553, 0.7936177850, -0.0040720468],
 
 
 def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_DEFAULT,
-                            prev_colors=None):
+                            prev_colors=None, artwork_shape=None):
     """Small areas count too if their colour is vivid or unlike the rest.
 
     Args:
         pixels: (n, 3)
         prev_colors: (n_colors, 3) result of the previous call, or None; only decides the order
+        artwork_shape: (rows, cols) if the pixels are album art, whose tiny patches of a hue of their
+            own count as well; None for the screen, where such patches come and go
 
     Returns:
         colors: (n_colors, 3) float32, largest area first or in the order of prev_colors;
@@ -57,7 +66,15 @@ def extract_dominant_colors(pixels, n_colors=5, black_threshold=BLACK_THRESHOLD_
     if len(valid) == 0:
         return np.zeros((n_colors, 3), dtype=np.float32), np.zeros(n_colors, dtype=np.float32)
 
-    colors, ratios = _pick_colors(*_group_similar(valid), n_colors)
+    groups = _group_similar(valid)
+    colors, ratios = _pick_colors(*groups, n_colors)
+
+    accent = _find_accent(pixels, artwork_shape, colors, black_threshold) if artwork_shape else None
+    if accent is not None:
+        color, n_cells = accent
+        share = n_cells / len(valid)
+        colors, ratios = _pick_colors(*groups, n_colors - 1)
+        colors, ratios = np.vstack([colors, color]), np.append(ratios * (1.0 - share), share)
 
     if prev_colors is not None and prev_colors.shape == (n_colors, 3):
         # Keeps the order of the previous palette, so colours do not swap places
@@ -112,6 +129,44 @@ def _pick_colors(rgb, shares, n_colors):
     while repeats.sum() < n_colors:
         repeats[(ratios / (repeats + 1)).argmax()] += 1
     return np.repeat(colors, repeats, axis=0), np.repeat(ratios / repeats, repeats)
+
+
+def _find_accent(pixels, shape, colors, black_threshold):
+    """Return (color, n_cells) of the largest vivid patch whose hue is not in colors, or None."""
+    lab = _to_oklab(pixels)
+    chroma, hue = np.hypot(lab[:, 1], lab[:, 2]), np.arctan2(lab[:, 2], lab[:, 1])
+    candidate = (chroma >= _ACCENT_EDGE_CHROMA) & (pixels.max(axis=1) > black_threshold)
+    for _, a, b in _to_oklab(colors):
+        if np.hypot(a, b) >= _NEUTRAL_CHROMA:
+            turn = np.abs((hue - np.arctan2(b, a) + np.pi) % (2 * np.pi) - np.pi)
+            candidate &= turn >= _ACCENT_HUE_DISTANCE
+
+    patches = [patch for patch in _connected_patches(candidate.reshape(shape))
+               if len(patch) >= _ACCENT_MIN_CELLS and chroma[patch].max() >= _ACCENT_MIN_CHROMA]
+    if not patches:
+        return None
+    patch = max(patches, key=len)
+    peak = patch[chroma[patch].argmax()]
+    same_shade = np.linalg.norm(lab[patch] - lab[peak], axis=1) < _SAME_SHADE
+    return pixels[patch][same_shade].mean(axis=0), len(patch)
+
+
+def _connected_patches(mask):
+    """mask: (rows, cols) bool. Return arrays of flat indices of the True cells that touch, also at corners."""
+    cols = mask.shape[1]
+    free = set(np.flatnonzero(mask).tolist())
+    patches = []
+    while free:
+        patch = [free.pop()]
+        for cell in patch:      # grows while it is read
+            row, col = divmod(cell, cols)
+            for r in range(row - 1, row + 2):
+                for c in range(max(col - 1, 0), min(col + 2, cols)):
+                    if r * cols + c in free:
+                        free.remove(r * cols + c)
+                        patch.append(r * cols + c)
+        patches.append(np.array(sorted(patch)))
+    return patches
 
 
 def extract_zone_dominant(per_led_colors, zone_map, n_zones,
