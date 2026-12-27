@@ -3,6 +3,7 @@
 MediaFrameProvider(grid_cols, grid_rows)
     start(), stop()
     get_frame() -> (rows, cols, 3) uint8 RGB, the same format as a screen capture frame
+    get_cover() -> (rows, cols, 3) uint8 RGB, the frame without the side bars that YouTube adds
     get_media_info() -> {"title", "artist", "playback_type"}
     get_thumbnail() -> artwork for the UI
     update_grid_size(cols, rows)
@@ -54,6 +55,7 @@ POLL_INTERVAL = 2.5            # seconds
 POLL_INTERVAL_RETRY = 0.8     # seconds; after a track change
 THUMBNAIL_READ_SIZE = 1048576  # bytes
 THUMBNAIL_RETRY_MAX = 3       # SMTC delivers the artwork 0.5-1.5 s after the title
+SIDE_BAR_TOLERANCE = 5        # RGB levels; JPEG noise reached 4 in 1480 test pictures from 150 pixels width
 
 
 async def _get_current_session():
@@ -116,13 +118,35 @@ async def _read_thumbnail_bytes(thumbnail_ref):
         return None
 
 
-def _thumbnail_bytes_to_frame(raw_bytes, grid_cols, grid_rows):
+def _crop_side_bars(img):
+    """Return the square cover in the middle of a 16:9 thumbnail with single-coloured sides, else img.
+
+    YouTube also puts the 16:9 picture into 4:3 thumbnails, with black bars above and below.
+    """
+    width, height = img.size
+    # The 16:9 picture of YouTube arrives on Windows as 150x83, a ratio 0.03 too large
+    if min(abs(width / height - 16 / 9), abs(width / height - 4 / 3)) > 0.05:
+        return img
+    size = min(height, round(width * 9 / 16))
+    top = (height - size) // 2
+    cells = np.array(img.crop((0, top, width, top + size)).resize((64, 36), Image.BOX), dtype=int)
+    # The cover takes columns 14 to 49; JPEG blocks spread its colours a few columns further
+    sides = np.concatenate([cells[2:-2, 1:9], cells[2:-2, -9:-1]], axis=1)
+    if np.ptp(sides, axis=(0, 1)).max() > SIDE_BAR_TOLERANCE:
+        return img
+    left = (width - size) // 2
+    return img.crop((left, top, left + size, top + size))
+
+
+def _thumbnail_bytes_to_frame(raw_bytes, grid_cols, grid_rows, side_bars=True):
     """Return (grid_rows, grid_cols, 3) uint8 RGB, or None if the image cannot be decoded."""
     if not HAS_PIL or raw_bytes is None:
         return None
     try:
         img = Image.open(io.BytesIO(raw_bytes))
         img = img.convert("RGB")
+        if not side_bars:
+            img = _crop_side_bars(img)
         img = img.resize((grid_cols, grid_rows), Image.LANCZOS)
         return np.array(img, dtype=np.uint8)
     except Exception:
@@ -158,6 +182,7 @@ class MediaFrameProvider:
 
         self._lock = threading.Lock()
         self._cached_frame: Optional[np.ndarray] = None  # (rows, cols, 3) uint8
+        self._cached_cover: Optional[np.ndarray] = None  # (rows, cols, 3) uint8, without side bars
         self._cached_thumbnail: Optional[np.ndarray] = None  # original aspect ratio, for the UI
         self._cached_title: str = ""
         self._cached_artist: str = ""
@@ -193,6 +218,7 @@ class MediaFrameProvider:
             self._thread = None
         with self._lock:
             self._cached_frame = None
+            self._cached_cover = None
             self._cached_thumbnail = None
             self._cached_title = ""
             self._cached_artist = ""
@@ -208,6 +234,13 @@ class MediaFrameProvider:
             if self._cached_frame is None:
                 return None
             return self._cached_frame.copy()
+
+    def get_cover(self) -> Optional[np.ndarray]:
+        """Return (rows, cols, 3) uint8 RGB without the side bars of YouTube, or None without media."""
+        with self._lock:
+            if self._cached_cover is None:
+                return None
+            return self._cached_cover.copy()
 
     def get_media_info(self) -> Optional[dict]:
         """Return {"title", "artist", "playback_type"}, or None without media."""
@@ -292,6 +325,9 @@ class MediaFrameProvider:
             frame = _thumbnail_bytes_to_frame(
                 raw_bytes, self.grid_cols, self.grid_rows
             )
+            cover = _thumbnail_bytes_to_frame(
+                raw_bytes, self.grid_cols, self.grid_rows, side_bars=False
+            )
             thumbnail = _thumbnail_bytes_to_square(raw_bytes, 128)
 
             with self._lock:
@@ -301,6 +337,7 @@ class MediaFrameProvider:
                 self._last_thumb_bytes = raw_bytes
                 if frame is not None:
                     self._cached_frame = frame
+                    self._cached_cover = cover
                 if thumbnail is not None:
                     self._cached_thumbnail = thumbnail
 
@@ -327,12 +364,16 @@ class MediaFrameProvider:
                         new_frame = _thumbnail_bytes_to_frame(
                             retry_bytes, self.grid_cols, self.grid_rows
                         )
+                        new_cover = _thumbnail_bytes_to_frame(
+                            retry_bytes, self.grid_cols, self.grid_rows, side_bars=False
+                        )
                         new_thumb = _thumbnail_bytes_to_square(retry_bytes, 128)
 
                         with self._lock:
                             self._last_thumb_bytes = retry_bytes
                             if new_frame is not None:
                                 self._cached_frame = new_frame
+                                self._cached_cover = new_cover
                             if new_thumb is not None:
                                 self._cached_thumbnail = new_thumb
 
@@ -351,6 +392,7 @@ class MediaFrameProvider:
             self._cached_playback_type = "unknown"
             self._media_hash = 0
             self._cached_frame = None
+            self._cached_cover = None
             self._cached_thumbnail = None
         self._pending_retry_hash = 0
         self._retry_count = 0

@@ -310,14 +310,17 @@ class TestFlowingPalette(EngineLoopTest):
                 self.assertLess(np.abs(colors - (220, 40, 40)).max(axis=1).min(), 3)
 
 
-    def test_tiny_symbol_counts_only_in_album_art(self):
-        frame = np.full((32, 64, 3), (188, 27, 68), np.uint8)
-        frame[2:4, 30:33] = (43, 213, 242)
-        for name, value in (("HAS_MEDIA_SESSION", True), ("MediaFrameProvider", mock.Mock(
-                return_value=mock.Mock(**{"get_frame.return_value": frame})))):
+    def use_album_art(self, frame, cover):
+        provider = mock.Mock(**{"get_frame.return_value": frame, "get_cover.return_value": cover})
+        for name, value in (("HAS_MEDIA_SESSION", True), ("MediaFrameProvider", mock.Mock(return_value=provider))):
             patcher = mock.patch.object(unified_engine, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+
+    def test_tiny_symbol_counts_only_in_album_art(self):
+        frame = np.full((32, 64, 3), (188, 27, 68), np.uint8)
+        frame[2:4, 30:33] = (43, 213, 242)
+        self.use_album_art(frame, frame)
         for params, palette in (
                 ({"color_effect": "flowing"}, "_mirror_flow_palette"),
                 ({"audio_enabled": True, "audio_mode": "flowing"}, "_flow_palette")):
@@ -329,6 +332,23 @@ class TestFlowingPalette(EngineLoopTest):
                     colors = np.array([blob.color_current for blob in getattr(self.engine, palette).blobs])
                     has_cyan = np.abs(colors - (43, 213, 242)).max(axis=1).min() < 3
                     self.assertEqual(has_cyan, source == "media")
+
+    def test_side_bars_of_album_art_count_only_outside_flowing(self):
+        bar, cover = (20, 90, 200), (230, 120, 20)
+        frame = np.full((32, 64, 3), bar, np.uint8)
+        frame[:, 14:50] = cover
+        self.use_album_art(frame, np.full((32, 64, 3), cover, np.uint8))
+        media = {"media_color_enabled": True, "media_source_override": "media"}
+        for params, palette in (
+                ({"color_effect": "flowing"}, "_mirror_flow_palette"),
+                ({"audio_enabled": True, "audio_mode": "flowing"}, "_flow_palette")):
+            with self.subTest(**params):
+                self.make_engine(**media, **params)
+                self.run_loop(8)
+                for blob in getattr(self.engine, palette).blobs:
+                    np.testing.assert_allclose(blob.color_current, cover, atol=3)
+        self.make_engine(**media)
+        np.testing.assert_array_equal(self.engine._grab_frame(self.engine._current_params), frame)
 
 
 class TestSmoothing(EngineLoopTest):
