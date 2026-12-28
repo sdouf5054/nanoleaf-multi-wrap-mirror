@@ -36,9 +36,6 @@ from ui.tab_setup import SetupTab
 from ui.tray import SystemTray
 from ui.widgets.form import button, set_role
 
-if IS_MACOS:
-    from core.app_macos import set_dock_icon
-
 _PERMISSION_SETTINGS_URL = (
     "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
 
@@ -476,16 +473,6 @@ class MainWindow(QMainWindow):
         self.showNormal()
         self.activateWindow()
         self.raise_()
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        if IS_MACOS and not event.spontaneous():
-            set_dock_icon(True)
-
-    def hideEvent(self, event):
-        super().hideEvent(event)
-        if IS_MACOS and not event.spontaneous():      # minimizing is spontaneous
-            set_dock_icon(False)
 
     def allow_close(self):
         self._force_quit = True

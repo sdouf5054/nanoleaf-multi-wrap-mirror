@@ -110,10 +110,6 @@ def main():
         instance = SingleInstance()
         if not instance.acquire():
             sys.exit(0)
-    if IS_MACOS and start_to_tray:
-        from core.app_macos import set_dock_icon
-        set_dock_icon(False)
-
     _set_icon(app)
     # The macOS app keeps its settings in one place for all versions
     if sys.platform == "win32" and not start_to_tray and is_first_start():

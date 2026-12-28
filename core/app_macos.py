@@ -1,10 +1,8 @@
-"""Dock icon and reopen requests on macOS.
+"""Reopen requests on macOS.
 
-set_dock_icon(visible)
 on_reopen(callback): call callback when the running app is opened again or its Dock icon is clicked
 """
 
-import AppKit
 from Foundation import NSAppleEventManager, NSObject
 
 _CORE_EVENT_CLASS = int.from_bytes(b"aevt", "big")
@@ -24,9 +22,3 @@ def on_reopen(callback):
     _handler.callback = callback
     NSAppleEventManager.sharedAppleEventManager().setEventHandler_andSelector_forEventClass_andEventID_(
         _handler, "reopen:reply:", _CORE_EVENT_CLASS, _REOPEN_APPLICATION)
-
-
-def set_dock_icon(visible):
-    AppKit.NSApplication.sharedApplication().setActivationPolicy_(
-        AppKit.NSApplicationActivationPolicyRegular if visible
-        else AppKit.NSApplicationActivationPolicyAccessory)

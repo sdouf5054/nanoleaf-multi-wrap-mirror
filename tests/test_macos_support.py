@@ -784,13 +784,6 @@ class TestWindowSession(unittest.TestCase):
         self.assertEqual(tray.hotkey_errors, [])
         self.assertTrue(tray._hotkey_handles)
 
-    def test_dock_icon_follows_the_window(self):
-        from PySide6.QtGui import QHideEvent, QShowEvent
-        with mock.patch("ui.main_window.set_dock_icon") as dock:
-            self.win.showEvent(QShowEvent())
-            self.win.hideEvent(QHideEvent())
-        self.assertEqual(dock.call_args_list, [mock.call(True), mock.call(False)])
-
     def test_quit_request_closes_the_window_instead_of_hiding_it(self):
         from PySide6.QtGui import QCloseEvent
         with mock.patch("ui.main_window.QSystemTrayIcon.isSystemTrayAvailable", return_value=True):
