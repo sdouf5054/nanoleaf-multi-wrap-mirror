@@ -122,7 +122,7 @@ class UnifiedEngine(BaseEngine):
         self._last_recreate_time = 0.0
         self._led_turned_off = False
 
-        self._vivid_region_masks = None
+        self._vivid_weights = None      # (n_leds, n_grid), 0 outside the region of each LED
         self._prev_ambient_color = None
         self._prev_per_led_vivid = None
 
@@ -252,7 +252,7 @@ class UnifiedEngine(BaseEngine):
 
     def _build_layout(self, w, h):
         weight_matrix = super()._build_layout(w, h)
-        self._vivid_region_masks = build_led_region_masks(weight_matrix, top_pct=0.10)
+        self._vivid_weights = weight_matrix * build_led_region_masks(weight_matrix, top_pct=0.10)
         return weight_matrix
 
     def _init_display_resources(self, ep):
@@ -390,8 +390,7 @@ class UnifiedEngine(BaseEngine):
 
     def _boost_distinctive(self, grid_flat, per_led_colors):
         per_led_colors, _, self._prev_ambient_color = boost_per_led_vivid(
-            grid_flat, self._weight_matrix, per_led_colors,
-            region_masks=self._vivid_region_masks,
+            grid_flat, self._vivid_weights, per_led_colors,
             blend=0.4, ambient_blend=0.2,
             prev_ambient_color=self._prev_ambient_color,
         )

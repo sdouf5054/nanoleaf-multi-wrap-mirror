@@ -87,6 +87,21 @@ class TestLevels(unittest.TestCase):
             self.engine._process_block(np.zeros(HOP, np.float32))
             self.assertEqual(self.engine.get_raw_fft().max(), 0.0)
 
+    def test_bands_measure_the_mean_power_at_every_sample_rate(self):
+        for rate in (16000, 32000, 44100, 48000, 192000, 768000):      # 16 kHz: Bluetooth headset during a call
+            with self.subTest(rate=rate), mock.patch.object(FakeSource, "sample_rate", rate):
+                engine = audio_engine.AudioEngine()
+                sound = np.random.default_rng(2).normal(size=2048).astype(np.float32)
+                with mock.patch.object(audio_engine.GainControl, "normalize", autospec=True,
+                                       side_effect=lambda _self, levels, _seconds: levels) as normalize:
+                    engine._process_block(sound)
+                levels = np.concatenate([call.args[1] for call in normalize.call_args_list])
+                raw, freqs = engine.get_raw_fft(), engine.fft_freqs
+                bands = [raw[(freqs >= low) & (freqs < high)] for low, high in ((20, 250), (250, 2000), (2000, 16000))]
+                bands += [raw[a:b] for a, b in audio_engine._build_log_bands(16, 20, 16000, freqs)]
+                expected = [np.sqrt(np.mean(band ** 2)) if len(band) else 0.0 for band in bands]
+                np.testing.assert_allclose(levels, expected, rtol=1e-5)
+
 
 class TestBassDetail(EngineLoopTest):
     def test_quieter_music_soon_reaches_the_full_level_again(self):

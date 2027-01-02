@@ -260,11 +260,12 @@ class AudioEngine:
 
         self._fft_freqs = np.fft.rfftfreq(block_size, 1.0 / self._sample_rate)
 
-        self._bass_mask = (self._fft_freqs >= BAND_BASS[0]) & (self._fft_freqs < BAND_BASS[1])
-        self._mid_mask = (self._fft_freqs >= BAND_MID[0]) & (self._fft_freqs < BAND_MID[1])
-        self._high_mask = (self._fft_freqs >= BAND_HIGH[0]) & (self._fft_freqs < BAND_HIGH[1])
-
-        self._band_bins = _build_log_bands(n_bands, FREQ_MIN, FREQ_MAX, self._fft_freqs)
+        # FFT bins of bass, mid and high, then of the n_bands bands; the ends are exclusive
+        self._band_starts, self._band_ends = np.array([
+            *np.searchsorted(self._fft_freqs, (BAND_BASS, BAND_MID, BAND_HIGH)),
+            *_build_log_bands(n_bands, FREQ_MIN, FREQ_MAX, self._fft_freqs),
+        ]).T
+        self._band_sizes = np.maximum(self._band_ends - self._band_starts, 1)      # the bass has no bin at 768 kHz
 
         self._window = np.hanning(block_size).astype(np.float32)
         self._recent = np.zeros(block_size, dtype=np.float32)
@@ -361,31 +362,16 @@ class AudioEngine:
             self._recent = np.concatenate((self._recent, audio))[-self.block_size:]
 
             spectrum = np.abs(np.fft.rfft(self._recent * self._window))
-            spec_len = len(spectrum)
+            power = np.concatenate(([0.0], np.cumsum(spectrum ** 2, dtype=np.float64)))
+            levels = np.sqrt((power[self._band_ends] - power[self._band_starts]) / self._band_sizes)
 
-            bm = self._bass_mask[:spec_len]
-            mm = self._mid_mask[:spec_len]
-            hm = self._high_mask[:spec_len]
-
-            raw_3 = np.array([
-                float(np.sqrt(np.mean(spectrum[bm] ** 2))) if bm.any() else 0.0,
-                float(np.sqrt(np.mean(spectrum[mm] ** 2))) if mm.any() else 0.0,
-                float(np.sqrt(np.mean(spectrum[hm] ** 2))) if hm.any() else 0.0,
-            ])
-
-            norm_3 = self._gain_3band.normalize(raw_3, seconds)
+            norm_3 = self._gain_3band.normalize(levels[:3], seconds)
 
             sens = np.array([self.bass_sensitivity, self.mid_sensitivity,
                              self.high_sensitivity])
             val_3 = np.minimum(1.0, (norm_3 * sens) ** 1.5)
 
-            raw_n = np.zeros(self.n_bands, dtype=np.float64)
-            for i, (lo, hi) in enumerate(self._band_bins):
-                if lo < spec_len and hi <= spec_len and hi > lo:
-                    band_data = spectrum[lo:hi]
-                    raw_n[i] = float(np.sqrt(np.mean(band_data ** 2)))
-
-            norm_n = self._gain_nband.normalize(raw_n, seconds)
+            norm_n = self._gain_nband.normalize(levels[3:], seconds)
 
             third = self.n_bands // 3
             band_sens = np.ones(self.n_bands, dtype=np.float64)
@@ -404,7 +390,7 @@ class AudioEngine:
                 self._high = self._high * s + float(val_3[2]) * (1 - s)
                 self._peak = self._peak * s + float(max(val_3)) * (1 - s)
                 self._spectrum = self._spectrum * s + val_n * (1 - s)
-                self._raw_fft[:spec_len] = spectrum[:spec_len]
+                self._raw_fft[:] = spectrum
 
         except Exception:
             pass

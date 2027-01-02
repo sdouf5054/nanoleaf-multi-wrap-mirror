@@ -143,47 +143,8 @@ def amplify_saturation(pixels, sats, target_s=0.85):
 
     pixels: (n, 3) RGB 0-255, sats: (n,) their saturations. Return (n, 3) float32.
     """
-    result = pixels.copy()
-    rgb_norm = pixels / 255.0
-
-    for i in range(len(pixels)):
-        if sats[i] < 0.01:
-            continue  # grey has no hue to amplify
-
-        r, g, b = float(rgb_norm[i, 0]), float(rgb_norm[i, 1]), float(rgb_norm[i, 2])
-        mx = max(r, g, b)
-        mn = min(r, g, b)
-        diff = mx - mn
-
-        if diff <= 0 or mx <= 0:
-            continue
-
-        if mx == r:
-            h = ((g - b) / diff) % 6.0 / 6.0
-        elif mx == g:
-            h = ((b - r) / diff + 2.0) / 6.0
-        else:
-            h = ((r - g) / diff + 4.0) / 6.0
-        s = diff / mx
-        v = mx
-
-        new_s = max(s, target_s)
-
-        # HSV → RGB
-        h6 = (h % 1.0) * 6.0
-        hi = int(h6)
-        f = h6 - hi
-        p = v * (1.0 - new_s)
-        q = v * (1.0 - new_s * f)
-        t_val = v * (1.0 - new_s * (1.0 - f))
-
-        if hi == 0:   nr, ng, nb = v, t_val, p
-        elif hi == 1: nr, ng, nb = q, v, p
-        elif hi == 2: nr, ng, nb = p, v, t_val
-        elif hi == 3: nr, ng, nb = p, q, v
-        elif hi == 4: nr, ng, nb = t_val, p, v
-        else:         nr, ng, nb = v, p, q
-
-        result[i] = [nr * 255.0, ng * 255.0, nb * 255.0]
-
-    return result
+    sats = sats[:, np.newaxis]
+    brightest = pixels.max(axis=1, keepdims=True)
+    factor = np.maximum(target_s / np.maximum(sats, 0.01), 1.0)
+    # Grey has no hue to amplify
+    return np.where(sats < 0.01, pixels, brightest - (brightest - pixels) * factor).astype(np.float32)

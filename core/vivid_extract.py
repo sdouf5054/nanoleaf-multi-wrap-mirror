@@ -11,6 +11,8 @@ Side effect: boost_per_led_vivid() and smooth_per_led() change per_led_colors in
 
 import numpy as np
 
+from core.hsv_utils import amplify_saturation, saturation_array
+
 
 VIVID_SAT_THRESHOLD = 0.30
 VIVID_MIN_BRIGHTNESS = 20.0   # max(R, G, B); excludes letterbox bars
@@ -48,8 +50,7 @@ def build_led_region_masks(weight_matrix, top_pct=VIVID_REGION_TOP_PCT):
     return masks
 
 
-def boost_per_led_vivid(grid_flat, weight_matrix, per_led_colors,
-                        region_masks=None,
+def boost_per_led_vivid(grid_flat, region_weights, per_led_colors,
                         sat_threshold=VIVID_SAT_THRESHOLD,
                         min_brightness=VIVID_MIN_BRIGHTNESS,
                         target_sat=VIVID_TARGET_SAT,
@@ -58,9 +59,8 @@ def boost_per_led_vivid(grid_flat, weight_matrix, per_led_colors,
                         prev_ambient_color=None):
     """Args:
         grid_flat: (n_grid, 3) screen frame
-        weight_matrix: (n_leds, n_grid)
+        region_weights: (n_leds, n_grid) weight matrix, 0 for the cells outside the region of each LED
         per_led_colors: (n_leds, 3) float32, changed in place
-        region_masks: (n_leds, n_grid) bool, or None to use every cell with a nonzero weight
         min_brightness: max(R, G, B) below which a cell is ignored
         blend: 0-1, share of the vivid colour near the LED, e.g. from a thumbnail at the edge
         ambient_blend: 0-1, share of the vivid colour of the whole screen, e.g. from a cover in the centre
@@ -75,7 +75,6 @@ def boost_per_led_vivid(grid_flat, weight_matrix, per_led_colors,
         return per_led_colors, 0, prev_ambient_color
 
     grid_flat = np.asarray(grid_flat, dtype=np.float32)
-    n_leds = weight_matrix.shape[0]
 
     grid_max = grid_flat.max(axis=1)  # (n_grid,)
     grid_min = grid_flat.min(axis=1)  # (n_grid,)
@@ -101,9 +100,9 @@ def boost_per_led_vivid(grid_flat, weight_matrix, per_led_colors,
             amb_sats = grid_sats[ambient_vivid]      # (k,)
 
             amb_weights = amb_sats / amb_sats.sum()
-            raw_ambient = (amb_pixels * amb_weights[:, np.newaxis]).sum(axis=0)
+            raw_ambient = (amb_pixels * amb_weights[:, np.newaxis]).sum(axis=0, keepdims=True)
 
-            raw_ambient = _amplify_single(raw_ambient, target_sat)
+            raw_ambient = amplify_saturation(raw_ambient, saturation_array(raw_ambient), target_sat)[0]
 
             # Small changes such as scrolling are smoothed, scene changes apply at once
             if prev_ambient_color is not None:
@@ -132,38 +131,16 @@ def boost_per_led_vivid(grid_flat, weight_matrix, per_led_colors,
     n_boosted = 0
 
     if blend > 0:
-        for led_i in range(n_leds):
-            if region_masks is not None:
-                led_region = region_masks[led_i]  # (n_grid,) bool
-            else:
-                led_region = weight_matrix[led_i] > 0
-
-            local_vivid = vivid_mask & led_region
-            if not local_vivid.any():
-                continue
-
-            local_indices = np.where(local_vivid)[0]
-            local_pixels = grid_flat[local_indices]    # (k, 3)
-            local_sats = grid_sats[local_indices]      # (k,)
-
-            local_weights = weight_matrix[led_i, local_indices]  # (k,)
-
-            combined_w = local_sats * local_weights
-            w_sum = combined_w.sum()
-            if w_sum <= 0:
-                continue
-
-            combined_w_norm = combined_w / w_sum
-
-            vivid_color = (local_pixels * combined_w_norm[:, np.newaxis]).sum(axis=0)
-
-            vivid_color = _amplify_single(vivid_color, target_sat)
-
-            per_led_colors[led_i] = np.clip(
-                per_led_colors[led_i] * (1.0 - blend) + vivid_color * blend,
-                0, 255,
-            )
-            n_boosted += 1
+        vivid_sats = np.where(vivid_mask, grid_sats, 0.0)
+        sums = region_weights @ np.column_stack((grid_flat * vivid_sats[:, np.newaxis], vivid_sats))
+        boosted = sums[:, 3] > 0
+        vivid_colors = sums[boosted, :3] / sums[boosted, 3:]
+        vivid_colors = amplify_saturation(vivid_colors, saturation_array(vivid_colors), target_sat)
+        per_led_colors[boosted] = np.clip(
+            per_led_colors[boosted] * (1.0 - blend) + vivid_colors * blend,
+            0, 255,
+        )
+        n_boosted = int(boosted.sum())
 
     return per_led_colors, n_boosted, current_ambient
 
@@ -193,45 +170,3 @@ def smooth_per_led(per_led_colors, prev_per_led, smoothing=0.5):
     per_led_colors[:] = prev_per_led * ema_3d + per_led_colors * (1.0 - ema_3d)
 
     return per_led_colors
-
-
-def _amplify_single(rgb, target_s=0.70):
-    """Raise the saturation of an RGB colour 0-255 to at least target_s; hue and value stay."""
-    r, g, b = float(rgb[0]) / 255.0, float(rgb[1]) / 255.0, float(rgb[2]) / 255.0
-    mx = max(r, g, b)
-    mn = min(r, g, b)
-    diff = mx - mn
-
-    if diff <= 0.001 or mx <= 0.001:
-        return rgb.copy()
-
-    if mx == r:
-        h = ((g - b) / diff) % 6.0 / 6.0
-    elif mx == g:
-        h = ((b - r) / diff + 2.0) / 6.0
-    else:
-        h = ((r - g) / diff + 4.0) / 6.0
-    s = diff / mx
-    v = mx
-
-    if s >= target_s:
-        return rgb.copy()
-
-    new_s = target_s
-
-    # HSV → RGB
-    h6 = (h % 1.0) * 6.0
-    hi = int(h6)
-    f = h6 - hi
-    p = v * (1.0 - new_s)
-    q = v * (1.0 - new_s * f)
-    t = v * (1.0 - new_s * (1.0 - f))
-
-    if hi == 0:   nr, ng, nb = v, t, p
-    elif hi == 1: nr, ng, nb = q, v, p
-    elif hi == 2: nr, ng, nb = p, v, t
-    elif hi == 3: nr, ng, nb = p, q, v
-    elif hi == 4: nr, ng, nb = t, p, v
-    else:         nr, ng, nb = v, p, q
-
-    return np.array([nr * 255.0, ng * 255.0, nb * 255.0], dtype=np.float32)

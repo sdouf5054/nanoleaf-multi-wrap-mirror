@@ -189,6 +189,13 @@ def test_amplify_saturation_basic():
     print("  ✓ test_amplify_saturation_basic")
 
 
+def test_amplify_saturation_keeps_hue_and_value():
+    pixels = np.random.default_rng(0).uniform(0, 255, (1000, 3)).astype(np.float32)
+    h, s, v = rgb_array_to_hsv(pixels)
+    expected = np.where(s[:, None] < 0.01, pixels, hsv_to_rgb_array(h, np.maximum(s, 0.7), v))
+    np.testing.assert_allclose(amplify_saturation(pixels, saturation_array(pixels), target_s=0.7), expected, atol=0.01)
+
+
 def test_amplify_saturation_passthrough():
     """이미 고채도인 색은 변경 없음."""
     vivid = np.array([[255, 30, 20]], dtype=np.float32)
@@ -237,6 +244,7 @@ if __name__ == "__main__":
     test_lerp_hsv_midpoint()
     test_lerp_hsv_shortest_path()
     test_amplify_saturation_basic()
+    test_amplify_saturation_keeps_hue_and_value()
     test_amplify_saturation_passthrough()
     test_amplify_saturation_gray()
     test_vector_empty()

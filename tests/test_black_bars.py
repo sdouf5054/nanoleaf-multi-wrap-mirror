@@ -1,10 +1,11 @@
 """Black bars around films: when they are removed, and when the frame has to stay as it is."""
 
 import unittest
+from unittest import mock
 
 import numpy as np
 
-from core.black_bars import BlackBars
+from core.black_bars import BlackBars, find_bars
 
 ROWS, COLS = 32, 64
 FULL = (0, 0, 0, 0)
@@ -74,6 +75,11 @@ class TestBlackBars(unittest.TestCase):
         self.show(picture(*FILM), 1)
         self.show(picture(), 2)
         self.assertEqual(self.bars.bars, FILM)
+
+    def test_only_some_frames_are_examined(self):
+        with mock.patch("core.black_bars.find_bars", wraps=find_bars) as examined:
+            self.show(picture(), 4)      # 80 frames
+        self.assertLessEqual(examined.call_count, 20)
 
     def test_turned_monitor_starts_again(self):
         self.show(picture(left=22, right=22), 4)

@@ -17,6 +17,7 @@ _MAX_LIT_BAR = 0.2       # share of cells with light in a row or column of a bar
 _MIN_LIT_EDGE = 0.3      # the same along the outline of the picture
 _MAX_SHARE = 0.4         # of the width or height per bar; an upright phone video on 16:9 leaves 0.34 per side
 _HOLD = 3.0              # seconds; with 2.0 some dark scenes were cut
+_LOOK_INTERVAL = 0.2     # seconds
 
 
 def _dark_ends(lit):
@@ -54,15 +55,17 @@ class BlackBars:
         self._shape = None
         self._candidate = None
         self._since = 0.0
+        self._last_look = 0.0
 
     def crop(self, frame, now):
         if frame.shape != self._shape:      # the monitor was turned
             self._shape, self.bars, self._candidate = frame.shape, _NO_BARS, None
-        found = find_bars(frame)
-        if found != self._candidate:
-            self._candidate, self._since = found, now
-        elif found is not None and now - self._since >= _HOLD:
-            self.bars = found
+        if now - self._last_look >= _LOOK_INTERVAL:
+            self._last_look, found = now, find_bars(frame)
+            if found != self._candidate:
+                self._candidate, self._since = found, now
+        if self._candidate is not None and now - self._since >= _HOLD:
+            self.bars = self._candidate
         if self.bars == _NO_BARS:
             return frame
         top, bottom, left, right = self.bars

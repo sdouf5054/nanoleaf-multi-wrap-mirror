@@ -363,8 +363,8 @@ class TestMacAudio(_FakeStreamCase):
             raw = engine.get_raw_fft()
             peak = engine.fft_freqs[int(np.argmax(raw))]
             self.assertAlmostEqual(peak, freq, delta=24)
-            masks = (engine._bass_mask, engine._mid_mask, engine._high_mask)
-            energy = [float(np.sum(raw[m] ** 2)) for m in masks]
+            energy = [float(np.sum(raw[start:end] ** 2))
+                      for start, end in zip(engine._band_starts[:3], engine._band_ends[:3])]
             self.assertEqual(int(np.argmax(energy)), band)
             engine.stop()
 

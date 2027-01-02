@@ -19,7 +19,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.vivid_extract import (
     build_led_region_masks,
     boost_per_led_vivid,
-    _amplify_single,
 )
 
 
@@ -147,7 +146,7 @@ def test_build_region_masks():
 def test_808s_boost():
     """808s: 빨간 하트가 LED에 반영되어야 함."""
     grid_flat, weight_matrix = _make_808s_grid_and_weights()
-    region_masks = build_led_region_masks(weight_matrix)
+    region_weights = weight_matrix * build_led_region_masks(weight_matrix)
 
     # 기존 per_led_colors (weight_matrix 가중 평균)
     per_led_original = (weight_matrix @ grid_flat).copy()
@@ -159,8 +158,7 @@ def test_808s_boost():
     # 보강
     per_led_boosted = per_led_original.copy()
     per_led_boosted, n_boosted, _ = boost_per_led_vivid(
-        grid_flat, weight_matrix, per_led_boosted,
-        region_masks=region_masks,
+        grid_flat, region_weights, per_led_boosted,
         blend=0.5,
     )
 
@@ -195,7 +193,7 @@ def test_808s_boost():
 def test_jdilla_boost():
     """J Dilla: 노란 텍스트가 LED에 반영되어야 함."""
     grid_flat, weight_matrix = _make_jdilla_grid_and_weights()
-    region_masks = build_led_region_masks(weight_matrix)
+    region_weights = weight_matrix * build_led_region_masks(weight_matrix)
 
     per_led_original = (weight_matrix @ grid_flat).copy()
     original_sats = np.array([_saturation_of(c) for c in per_led_original])
@@ -203,8 +201,7 @@ def test_jdilla_boost():
 
     per_led_boosted = per_led_original.copy()
     per_led_boosted, n_boosted, _ = boost_per_led_vivid(
-        grid_flat, weight_matrix, per_led_boosted,
-        region_masks=region_masks,
+        grid_flat, region_weights, per_led_boosted,
         blend=0.5,
     )
 
@@ -266,22 +263,20 @@ def test_all_high_sat():
 def test_blend_levels():
     """블렌딩 강도별 결과 확인."""
     grid_flat, weight_matrix = _make_808s_grid_and_weights()
-    region_masks = build_led_region_masks(weight_matrix)
+    region_weights = weight_matrix * build_led_region_masks(weight_matrix)
     per_led = (weight_matrix @ grid_flat).copy()
 
     results = {}
     for blend in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0]:
         led_copy = per_led.copy()
-        boost_per_led_vivid(grid_flat, weight_matrix, led_copy,
-                            region_masks=region_masks, blend=blend)
+        boost_per_led_vivid(grid_flat, region_weights, led_copy, blend=blend)
         sats = np.array([_saturation_of(c) for c in led_copy])
         results[blend] = sats.mean()
         print(f"  blend={blend:.1f}  mean_sat={sats.mean():.3f}  max_sat={sats.max():.3f}")
 
     # blend=0.0은 원본과 동일
     led_orig = per_led.copy()
-    boost_per_led_vivid(grid_flat, weight_matrix, led_orig,
-                        region_masks=region_masks, blend=0.0, ambient_blend=0.0)
+    boost_per_led_vivid(grid_flat, region_weights, led_orig, blend=0.0, ambient_blend=0.0)
     assert np.allclose(per_led, led_orig, atol=0.1), "blend=0 should be identity"
 
     # blend가 높을수록 채도가 높아져야 함
@@ -294,21 +289,19 @@ def test_blend_levels():
 def test_performance():
     """75 LED × 2048 grid 처리 시간."""
     grid_flat, weight_matrix = _make_808s_grid_and_weights()
-    region_masks = build_led_region_masks(weight_matrix)
+    region_weights = weight_matrix * build_led_region_masks(weight_matrix)
     per_led = (weight_matrix @ grid_flat).copy()
 
     # 워밍업
     for _ in range(5):
         led_copy = per_led.copy()
-        boost_per_led_vivid(grid_flat, weight_matrix, led_copy,
-                            region_masks=region_masks, blend=0.4)
+        boost_per_led_vivid(grid_flat, region_weights, led_copy, blend=0.4)
 
     n_runs = 50
     t0 = time.perf_counter()
     for _ in range(n_runs):
         led_copy = per_led.copy()
-        boost_per_led_vivid(grid_flat, weight_matrix, led_copy,
-                            region_masks=region_masks, blend=0.4)
+        boost_per_led_vivid(grid_flat, region_weights, led_copy, blend=0.4)
     elapsed_normal = (time.perf_counter() - t0) / n_runs * 1000
     print(f"  boost_per_led_vivid:      {elapsed_normal:.3f}ms")
 
@@ -322,30 +315,16 @@ def test_performance():
     print("  ✓ test_performance")
 
 
-def test_amplify_single():
-    """채도 증폭 단일 함수."""
-    # 탁한 분홍 → 선명한 빨강
-    dull_pink = np.array([210, 160, 155], dtype=np.float32)
-    amplified = _amplify_single(dull_pink, target_s=0.7)
-
-    amp_sat = _saturation_of(amplified)
-    assert amp_sat >= 0.65, f"증폭 후 채도 부족: {amp_sat:.3f}"
-
-    # hue가 유지되는지 (빨간 계열)
-    assert amplified[0] > amplified[1] and amplified[0] > amplified[2], \
-        f"hue 변경됨: {amplified.astype(int)}"
-
-    # 무채색은 건드리지 않음
-    gray = np.array([128, 128, 128], dtype=np.float32)
-    result = _amplify_single(gray, target_s=0.7)
-    assert np.allclose(gray, result, atol=1), "무채색은 변경 없어야 함"
-
-    # 이미 고채도는 유지
-    vivid_red = np.array([255, 30, 20], dtype=np.float32)
-    result = _amplify_single(vivid_red, target_s=0.7)
-    assert np.allclose(vivid_red, result, atol=1), "이미 고채도면 유지"
-
-    print("  ✓ test_amplify_single")
+def test_local_colour_is_weighted_by_saturation_and_region():
+    """Only the vivid cells in the region of an LED count, each with saturation * weight."""
+    grid_flat = np.array([[200, 0, 0], [0, 200, 100], [150, 150, 150], [0, 0, 240]], dtype=np.float32)
+    region_weights = np.array([[0.5, 0.25, 0.25, 0.0],      # red, green and grey; the blue cell is not in the region
+                               [0.0, 0.0, 1.0, 0.0]], dtype=np.float32)
+    leds = np.full((2, 3), 100.0, dtype=np.float32)
+    _, n_boosted, _ = boost_per_led_vivid(grid_flat, region_weights, leds, blend=1.0, ambient_blend=0.0)
+    assert n_boosted == 1
+    # The average (133.3, 66.7, 33.3) already has a saturation of 0.75
+    np.testing.assert_allclose(leds, [[400 / 3, 200 / 3, 100 / 3], [100, 100, 100]], atol=0.01)
 
 
 def _hue_to_rgb(h):
@@ -367,7 +346,7 @@ if __name__ == "__main__":
     print("=" * 60)
     print()
 
-    test_amplify_single()
+    test_local_colour_is_weighted_by_saturation_and_region()
     test_build_region_masks()
     test_808s_boost()
     test_jdilla_boost()

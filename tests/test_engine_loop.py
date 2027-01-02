@@ -470,9 +470,9 @@ class TestAudioMonitor(EngineLoopTest):
 
 
 class TestVividRegions(EngineLoopTest):
-    def assert_masks_match_layout(self):
-        expected = build_led_region_masks(self.engine._weight_matrix, top_pct=0.10)
-        np.testing.assert_array_equal(self.engine._vivid_region_masks, expected)
+    def assert_regions_match_layout(self):
+        weights = self.engine._weight_matrix
+        np.testing.assert_array_equal(self.engine._vivid_weights, weights * build_led_region_masks(weights, top_pct=0.10))
 
     def rotate(self):
         self.size = (1440, 2560)
@@ -485,13 +485,13 @@ class TestVividRegions(EngineLoopTest):
                 self.make_engine(audio_enabled=audio, color_extract_mode="distinctive")
                 self.run_loop(1, (0.5, self.rotate))
                 self.assertEqual(self.engine._active_grid_rows, 64)
-                self.assert_masks_match_layout()
+                self.assert_regions_match_layout()
 
     def test_masks_follow_a_layout_change(self):
         self.make_engine(color_extract_mode="distinctive")
         self.run_loop(1, (0.5, lambda: self.engine.update_layout_params(
             decay_radius=0.9, parallel_penalty=1.0)))
-        self.assert_masks_match_layout()
+        self.assert_regions_match_layout()
 
 
 if __name__ == "__main__":
