@@ -80,12 +80,14 @@ class TestProvider(unittest.TestCase):
     def setUp(self):
         self.provider = media_session.MediaFrameProvider(grid_cols=64, grid_rows=32)
 
-    def poll(self, title, picture):
+    def poll(self, title, picture, paused=False):
         session = mock.Mock()
         session.get_playback_info.return_value.playback_status.value = 4
         with mock.patch.multiple(
                 media_session,
                 _get_current_session=mock.AsyncMock(return_value=session),
+                _is_paused=mock.Mock(return_value=paused),
+                _get_app=mock.Mock(return_value="whale.exe"),
                 _get_media_properties=mock.AsyncMock(return_value=(title, "artist", None)),
                 _read_thumbnail_bytes=mock.AsyncMock(return_value=encode(picture))):
             asyncio.run(self.provider._poll_once())
@@ -107,6 +109,12 @@ class TestProvider(unittest.TestCase):
         self.assert_colors((200, 0, 0), (200, 0, 0))
         self.poll("song", topic_thumbnail())
         self.assert_colors(BAR, (230, 120, 20))
+
+    def test_pause_of_the_same_song_is_reported(self):
+        for paused in (False, True, False):
+            self.poll("song", topic_thumbnail(), paused)
+            info = self.provider.get_media_info()
+            self.assertEqual((info["title"], info["paused"], info["app"]), ("song", paused, "whale.exe"))
 
     def test_both_are_gone_after_stop(self):
         self.poll("song", topic_thumbnail())

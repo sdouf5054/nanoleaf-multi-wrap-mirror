@@ -4,6 +4,8 @@ Counterparts of the SMTC helpers in media_session.py:
 get_current_session() -> dict or None if nothing is playing or paused
 get_media_properties(session) -> (title, artist, artwork)
 read_thumbnail_bytes(artwork) -> encoded image or None
+is_paused(session) -> bool
+get_app(session) -> "", the query does not read the player
 
 Side effect: each get_current_session() call starts a short osascript process.
 """
@@ -39,6 +41,7 @@ function run() {
   });
 }
 """
+_STATE_PAUSED = 2         # MRPlaybackStatePaused
 _STATE_STOPPED = 3        # MRPlaybackStateStopped
 
 _last_error = None
@@ -72,6 +75,14 @@ async def get_media_properties(session):
     if session is None:
         return None, None, None
     return session["title"], session["artist"], session["artwork"]
+
+
+def is_paused(session):
+    return session["state"] == _STATE_PAUSED
+
+
+def get_app(_session):
+    return ""
 
 
 async def read_thumbnail_bytes(artwork):

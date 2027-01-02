@@ -1,6 +1,7 @@
 """Runs the UnifiedEngine loop on a fake clock with a fake capture, LED device and audio input."""
 
 import copy
+import itertools
 import math
 import types
 import unittest
@@ -340,6 +341,20 @@ class TestFlowingPalette(EngineLoopTest):
                     colors = np.array([blob.color_current for blob in getattr(self.engine, palette).blobs])
                     has_cyan = np.abs(colors - (43, 213, 242)).max(axis=1).min() < 3
                     self.assertEqual(has_cyan, source == "media")
+
+    def test_automatic_source_follows_the_window_of_the_media(self):
+        art = np.full((32, 64, 3), (20, 90, 200), np.uint8)
+        self.use_album_art(art, art)
+        unified_engine.MediaFrameProvider.return_value.get_media_info.return_value = {
+            "title": "a", "artist": "x", "paused": False, "app": ""}
+        for window, source in ((None, "media"), ((0, 0, 1, 1), "mirror")):
+            with self.subTest(source=source), mock.patch.object(
+                    unified_engine.MediaWindowFinder, "find", return_value=window):
+                self.make_engine(media_color_enabled=True)
+                levels = itertools.cycle((90, 110))
+                self.engine._capture.grab = lambda: np.full((32, 64, 3), next(levels), np.uint8)
+                self.run_loop(5)
+                self.assertEqual(self.engine.media_detector.decision, source)
 
     def test_side_bars_of_album_art_count_only_outside_flowing(self):
         bar, cover = (20, 90, 200), (230, 120, 20)

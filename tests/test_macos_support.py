@@ -927,8 +927,10 @@ class TestMedia(unittest.TestCase):
 
     def test_pause_keeps_artwork_and_stop_clears_it(self):
         self.poll("song", self.RED)
+        self.assertFalse(self.provider.get_media_info()["paused"])
         self.poll("song", self.RED, state=2)
         self.assertEqual(self.color(), (255, 0, 0))
+        self.assertTrue(self.provider.get_media_info()["paused"])
         self.poll("song", self.RED, state=3)
         self.assertIsNone(self.color())
 

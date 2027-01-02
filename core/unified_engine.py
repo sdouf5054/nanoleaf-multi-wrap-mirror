@@ -55,6 +55,7 @@ from core.flowing import FlowPalette, render_flowing
 
 from core.media_session import MediaFrameProvider, HAS_MEDIA_SESSION
 from core.media_detect import MediaSourceDetector
+from core.media_window import MediaWindowFinder
 
 
 # seconds
@@ -160,6 +161,7 @@ class UnifiedEngine(BaseEngine):
         self._prev_media_enabled: bool = False
 
         self.media_detector = MediaSourceDetector(self._media_debug)
+        self._media_window_finder = MediaWindowFinder()
         self._prev_media_toggle_count = 0
         self._prev_media_override = "auto"
 
@@ -186,6 +188,9 @@ class UnifiedEngine(BaseEngine):
             return None
         return self._capture.grab()
 
+    def _find_media_window(self, media_info):
+        return self._media_window_finder.find(media_info, self._target_monitor)
+
     def _grab_frame(self, ep):
         self._artwork = None
         if ep.use_media_frame and self._media_provider is not None:
@@ -195,7 +200,7 @@ class UnifiedEngine(BaseEngine):
                 if source == "auto":
                     source = self.media_detector.resolve(
                         time.monotonic(), self._media_provider.get_media_info(),
-                        self._grab_screen, self._get_audio_energy_total,
+                        self._grab_screen, self._get_audio_energy_total, self._find_media_window,
                     )
                 if source == "media":
                     self._artwork = self._media_provider.get_cover()

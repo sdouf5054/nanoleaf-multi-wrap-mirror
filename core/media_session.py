@@ -4,7 +4,7 @@ MediaFrameProvider(grid_cols, grid_rows)
     start(), stop()
     get_frame() -> (rows, cols, 3) uint8 RGB, the same format as a screen capture frame
     get_cover() -> (rows, cols, 3) uint8 RGB, the frame without the side bars that YouTube adds
-    get_media_info() -> {"title", "artist", "playback_type"}
+    get_media_info() -> {"title", "artist", "playback_type", "paused", "app"}
     get_thumbnail() -> artwork for the UI
     update_grid_size(cols, rows)
     The getters return None if nothing is available and may be called from any thread.
@@ -98,6 +98,19 @@ def _get_playback_type(session):
         return "unknown"
 
 
+def _is_paused(session):
+    try:
+        status = session.get_playback_info().playback_status
+        return status is not None and status.value == 5      # PlaybackStatus: Paused=5
+    except Exception:
+        return False
+
+
+def _get_app(session):
+    """Return the name of the player, such as "whale.exe" or "MSEdge"."""
+    return session.source_app_user_model_id or ""
+
+
 async def _read_thumbnail_bytes(thumbnail_ref):
     if thumbnail_ref is None:
         return None
@@ -169,7 +182,9 @@ def _thumbnail_bytes_to_square(raw_bytes, size=128):
 if IS_MACOS:
     from core.media_macos import (
         get_current_session as _get_current_session,
+        get_app as _get_app,
         get_media_properties as _get_media_properties,
+        is_paused as _is_paused,
         read_thumbnail_bytes as _read_thumbnail_bytes,
     )
     HAS_MEDIA_SESSION = True
@@ -187,6 +202,8 @@ class MediaFrameProvider:
         self._cached_title: str = ""
         self._cached_artist: str = ""
         self._cached_playback_type: str = "unknown"  # "music", "video", "image", "unknown"
+        self._cached_paused: bool = False
+        self._cached_app: str = ""
         self._media_hash: int = 0  # hash of title and artist
 
         self._pending_retry_hash: int = 0   # 0 = no retry pending
@@ -243,7 +260,10 @@ class MediaFrameProvider:
             return self._cached_cover.copy()
 
     def get_media_info(self) -> Optional[dict]:
-        """Return {"title", "artist", "playback_type"}, or None without media."""
+        """Return {"title", "artist", "playback_type", "paused", "app"}, or None without media.
+
+        app: name of the player, "" on macOS
+        """
         with self._lock:
             if not self._cached_title and not self._cached_artist:
                 return None
@@ -251,6 +271,8 @@ class MediaFrameProvider:
                 "title": self._cached_title,
                 "artist": self._cached_artist,
                 "playback_type": self._cached_playback_type,
+                "paused": self._cached_paused,
+                "app": self._cached_app,
             }
 
     def get_thumbnail(self, size: int = 128) -> Optional[np.ndarray]:
@@ -314,9 +336,11 @@ class MediaFrameProvider:
             self._clear_cache()
             return
 
-        playback_type = _get_playback_type(session)
+        playback_type, paused, app = _get_playback_type(session), _is_paused(session), _get_app(session)
         with self._lock:
             self._cached_playback_type = playback_type
+            self._cached_paused = paused
+            self._cached_app = app
 
         new_hash = hash((title, artist))
 
