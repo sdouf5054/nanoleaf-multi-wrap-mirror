@@ -564,7 +564,7 @@ class UnifiedEngine(BaseEngine):
         if (ep.media_source_override == "auto"
                 and ep.media_decision_toggle_count != self._prev_media_toggle_count):
             self._prev_media_toggle_count = ep.media_decision_toggle_count
-            self.media_detector.flip(time.monotonic())
+            self.media_detector.flip()
 
         if ep.use_media_frame and ep.media_source_override != self._prev_media_override:
             if ep.media_source_override == "auto":

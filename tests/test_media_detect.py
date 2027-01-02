@@ -68,13 +68,24 @@ class MediaDetectTest(unittest.TestCase):
         self.assertEqual(self.run_for(10, STILL), "media")
         self.assertEqual(self.detector.state, "phase2")
 
-    def test_flip_holds_the_choice_then_detects_again(self):
+    def test_flip_to_the_screen_lasts_until_the_next_media(self):
         self.run_for(4, STILL)
-        self.detector.flip(self.now)
-        self.assertEqual(self.run_for(2.5), "mirror")
-        self.assertEqual(self.detector.state, "holding")
-        self.assertEqual(self.detector.last_confirmed, "media")
-        self.assertEqual(self.run_for(6), "media")
+        self.detector.flip()
+        self.assertEqual(self.run_for(60), "mirror")
+        self.assertEqual((self.detector.state, self.detector.last_confirmed), ("holding", "media"))
+        self.info = {"title": "b", "artist": "x"}
+        self.assertEqual(self.run_for(4), "media")
+        self.assertEqual(self.detector.state, "phase2")
+
+    def test_flip_to_album_art_lasts_through_motion_and_silence(self):
+        self.run_for(4, MOVING)
+        self.detector.flip()
+        self.assertEqual(self.run_for(60), "media")
+        self.energy = 0.0
+        self.assertEqual(self.run_for(60, STILL), "media")
+        self.energy = 1.0
+        self.info = {"title": "b", "artist": "x"}
+        self.assertEqual(self.run_for(4, MOVING), "mirror")
 
     def test_new_media_starts_from_the_last_confirmed_source(self):
         self.detector.last_confirmed = "mirror"

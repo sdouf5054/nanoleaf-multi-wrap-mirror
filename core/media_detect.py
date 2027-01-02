@@ -2,14 +2,14 @@
 
 Public interface:
   MediaSourceDetector.resolve(now, media_info, grab_screen, get_audio_energy) -> "media" | "mirror"
-  MediaSourceDetector.reset() / restart(now) / flip(now) / detect_again(now, shown)
+  MediaSourceDetector.reset() / restart(now) / flip() / detect_again(now, shown)
   state, decision, last_confirmed: read by the UI; last_confirmed carries over to the next engine
 
 States:
   idle        no media seen yet
   phase1      new media: a moving screen selects "mirror", a still one "media" after DETECT_DURATION
   phase2      watches for the screen starting or stopping to move, and for silence
-  holding     the user flipped the decision; kept for DETECT_DURATION, then phase2
+  holding     the user flipped the decision; kept until the next media
   audio_idle  silence selected "mirror"; sound restarts phase1
 
 Side effects: none besides the grab_screen, get_audio_energy and debug callbacks.
@@ -70,17 +70,10 @@ class MediaSourceDetector:
         self.last_confirmed = shown
         self._enter_phase1(now)
 
-    def flip(self, now):
+    def flip(self):
         self.decision = "mirror" if self.decision == "media" else "media"
         self.state = "holding"
-        self._start_time = now
-        self._phase1_dynamic_hits = 0
-        self._clear_phase2_hits()
-        self._prev_frame = None
-        self._debug(
-            f"[미디어] 수동 전환 → {_LABELS[self.decision]} "
-            f"({DETECT_DURATION:.0f}초 유지 후 Phase 2 진입)"
-        )
+        self._debug(f"[미디어] 수동 전환 → {_LABELS[self.decision]} (다음 미디어까지 유지)")
 
     def resolve(self, now, media_info, grab_screen, get_audio_energy):
         """media_info: dict or None; the callbacks return None when nothing is available."""
@@ -98,6 +91,9 @@ class MediaSourceDetector:
         if self.state == "idle":
             return "media"
 
+        if self.state == "holding":
+            return self.decision
+
         if self.state == "audio_idle":
             self._check_audio_resume(now, get_audio_energy())
             return self.decision
@@ -110,11 +106,7 @@ class MediaSourceDetector:
         if mse is None:
             return self.decision
 
-        if self.state == "holding":
-            if now - self._start_time >= DETECT_DURATION:
-                self._enter_phase2()
-                self._debug(f"[미디어] 유지 완료 → Phase 2 진입 ({_LABELS[self.decision]})")
-        elif self.state == "phase1":
+        if self.state == "phase1":
             self._run_phase1(now - self._start_time, mse)
         elif self.decision == "media":
             self._run_phase2_media(mse, get_audio_energy())
